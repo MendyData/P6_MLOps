@@ -37,6 +37,8 @@ from src.config import COST_FN, COST_FP, RANDOM_STATE
 
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)
+# Lecture seule : valeur par défaut partagée par tous les appels de cost_curve
+THRESHOLDS.setflags(write=False)
 
 # Taille de l'échantillon du pli d'entraînement pour l'AUC d'entraînement (coût de calcul),
 # partagée avec le cache de validation croisée (src/modeling/cv_cache.py)

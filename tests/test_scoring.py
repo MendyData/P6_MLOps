@@ -70,6 +70,12 @@ def test_cost_curve_matches_business_cost_with_ties_on_full_grid():
         )
 
 
+def test_thresholds_grid_is_read_only():
+    # Valeur par défaut partagée par tous les appels : une écriture la modifierait partout
+    with pytest.raises(ValueError, match="read-only"):
+        THRESHOLDS[0] = 0.9
+
+
 def test_cost_curve_probability_equal_to_threshold_is_refused():
     # Deux probabilités 0,5 : au seuil 0,5 les deux sont refusées (1 FP),
     # au seuil 0,505 les deux sont acceptées (1 FN)
