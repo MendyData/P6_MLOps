@@ -38,6 +38,9 @@ from src.config import COST_FN, COST_FP, RANDOM_STATE
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)
 
+# Colonnes interdites comme variables : la cible (fuite directe) et l'identifiant client
+FORBIDDEN_FEATURES = ("TARGET", "SK_ID_CURR")
+
 # Étiquettes (0/1) ou probabilités : tableau numpy, série pandas ou liste
 Vector = npt.ArrayLike
 # Plis de validation croisée : couples (indices d'entraînement, indices de validation)
@@ -194,6 +197,9 @@ def fit_pipeline(
     dans le pli d'entraînement en validation croisée) : le pli de validation n'intervient
     jamais dans l'apprentissage, y compris pour fixer le nombre d'arbres.
     """
+    leaked = [column for column in FORBIDDEN_FEATURES if column in X.columns]
+    if leaked:
+        raise ValueError(f"Colonnes interdites parmi les variables d'entraînement : {leaked}")
     model = pipeline[-1]
     if not isinstance(model, lgb.LGBMClassifier):
         return pipeline.fit(X, y)

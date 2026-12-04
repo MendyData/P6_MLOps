@@ -10,7 +10,14 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 from src.modeling import train
-from src.modeling.train import cross_validate_oof, make_folds, make_preprocessor, undersample
+from src.modeling.train import (
+    FORBIDDEN_FEATURES,
+    cross_validate_oof,
+    fit_pipeline,
+    make_folds,
+    make_preprocessor,
+    undersample,
+)
 
 
 @pytest.fixture
@@ -49,7 +56,7 @@ def test_aucune_ligne_de_validation_dans_l_apprentissage(data, monkeypatch: pyte
     monkeypatch.setattr(train, "fit_pipeline", spy)
     cross_validate_oof(pipeline(), X, y, folds, resample=True)
     assert len(seen) == len(folds)
-    for fitted_on, (train_idx, valid_idx) in zip(seen, folds):
+    for fitted_on, (train_idx, valid_idx) in zip(seen, folds, strict=True):
         assert fitted_on.isin(X.index[train_idx]).all()
         assert not fitted_on.isin(X.index[valid_idx]).any()
 
@@ -63,3 +70,36 @@ def test_chaque_demande_a_une_prediction_out_of_fold(data) -> None:
     assert ((result.oof >= 0) & (result.oof <= 1)).all()
     assert len(result.fold_auc) == len(result.fold_train_auc) == 3
     assert not result.from_cache
+
+
+def test_validation_croisee_reproductible(credit_data: tuple[pd.DataFrame, pd.Series]) -> None:
+    """Mêmes données, mêmes plis, même pipeline : prédictions out-of-fold identiques (LightGBM)."""
+    from lightgbm import LGBMClassifier
+
+    X, y = credit_data
+    folds = make_folds(y, n_splits=3)
+    model = Pipeline(
+        [
+            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("model", LGBMClassifier(n_estimators=30, random_state=0, verbose=-1)),
+        ]
+    )
+    first = cross_validate_oof(model, X, y, folds, resample=True, train_auc_sample=100)
+    second = cross_validate_oof(model, X, y, folds, resample=True, train_auc_sample=100)
+    np.testing.assert_array_equal(first.oof, second.oof)
+    assert first.fold_auc == second.fold_auc and first.best_iterations == second.best_iterations
+
+
+def test_plis_stratifies_respectent_le_desequilibre(data) -> None:
+    """Chaque pli de validation garde le taux de défaut global (10 %) à une demande près."""
+    _, y = data
+    for _, valid_idx in make_folds(y, n_splits=5):
+        assert abs(y.iloc[valid_idx].sum() - 0.1 * len(valid_idx)) <= 1
+
+
+@pytest.mark.parametrize("column", FORBIDDEN_FEATURES)
+def test_entrainement_refuse_la_cible_et_l_identifiant(data, column: str) -> None:
+    """TARGET ou SK_ID_CURR parmi les variables : l'entraînement s'arrête (fuite ou identifiant)."""
+    X, y = data
+    with pytest.raises(ValueError, match="interdites"):
+        fit_pipeline(pipeline(), X.assign(**{column: y}), y)
