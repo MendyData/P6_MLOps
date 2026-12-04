@@ -19,7 +19,6 @@ from dataclasses import dataclass
 import mlflow
 from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
-from mlflow.entities.model_registry.model_version_status import ModelVersionStatus
 
 from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
 
@@ -33,6 +32,10 @@ METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baselin
 REQUIRED_TAGS = (*METRIC_TAGS, "data_version")
 # Noms de modèles sans apostrophe ni espace : ils sont insérés dans les filtres de recherche MLflow
 MODEL_NAME_PATTERN = re.compile(r"[\w.\-]+")
+
+
+# Statut d'une version de modèle prête à être chargée (libellé du registre MLflow)
+READY_STATUS = "READY"
 
 
 class PromotionRefusedError(RuntimeError):
@@ -179,7 +182,7 @@ class ModelRegistryManager:
         if not versions:
             return None
         version = min(versions, key=lambda v: int(v.version))
-        if version.status != ModelVersionStatus.to_string(ModelVersionStatus.READY):
+        if version.status != READY_STATUS:
             raise RuntimeError(
                 f"Version {version.version} de {self.model_name} au statut {version.status} : "
                 "la supprimer dans le registre avant de relancer l'enregistrement"

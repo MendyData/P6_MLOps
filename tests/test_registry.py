@@ -209,7 +209,7 @@ def test_promote_refuses_suspicious_auc_and_keeps_no_champion(registry):
     version = _registered(manager, run_id, model_uri, tags)
     manager.mark_candidate(version)
     manager.mark_serving_checked(version)
-    with pytest.raises(PromotionRefusedError, match="0.82"):
+    with pytest.raises(PromotionRefusedError, match=r"0.82"):
         manager.promote(version)
     model = client.get_registered_model(MODEL_NAME)
     assert CHAMPION_ALIAS not in model.aliases

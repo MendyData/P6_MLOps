@@ -13,24 +13,33 @@ Sortie : un DataFrame avec, pour chaque demande,
 - threshold   : seuil appliqué.
 """
 
-import mlflow.pyfunc
+from typing import Any
+
 import numpy as np
 import pandas as pd
+from mlflow.pyfunc.model import PythonModel, PythonModelContext
+from sklearn.pipeline import Pipeline
 
 
-class CreditScoringModel(mlflow.pyfunc.PythonModel):
+class CreditScoringModel(PythonModel):
     """Enveloppe MLflow : pipeline entraîné + seuil + variables attendues et leurs types."""
 
-    def __init__(self, pipeline, threshold: float, feature_dtypes: pd.Series):
+    def __init__(self, pipeline: Pipeline, threshold: float, feature_dtypes: pd.Series) -> None:
         self.pipeline = pipeline
         self.threshold = float(threshold)
         # Types des variables à l'entraînement, dans l'ordre (ex. float64, int64, str)
-        self.feature_dtypes = {name: str(dtype) for name, dtype in feature_dtypes.items()}
+        self.feature_dtypes = {str(name): str(dtype) for name, dtype in feature_dtypes.items()}
         self.feature_names = list(self.feature_dtypes)
 
-    def predict(self, context, model_input, params=None):
+    def predict(
+        self,
+        context: PythonModelContext | None,
+        model_input: pd.DataFrame,
+        params: dict[str, Any] | None = None,
+    ) -> pd.DataFrame:
+        """Probabilité, classe au seuil et seuil appliqué, pour chaque demande reçue."""
         # Colonnes remises dans l'ordre de l'entraînement ; une colonne absente lève une erreur
-        missing = set(self.feature_names) - set(model_input.columns)
+        missing = set(self.feature_names) - {str(column) for column in model_input.columns}
         if missing:
             raise ValueError(f"Variables manquantes dans la requête : {sorted(missing)}")
         # Remise aux types de l'entraînement. Indispensable au serving : une valeur qualitative

@@ -179,7 +179,7 @@ class SchemaInitializer:
         engine = create_engine(self._uri.value)
         try:
             with engine.connect() as connection:
-                return connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                return str(connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one())
         finally:
             engine.dispose()
 
@@ -226,7 +226,10 @@ class ServerLauncher:
     def run(self) -> int:
         """Démarre le serveur au premier plan ; Ctrl+C l'arrête proprement."""
         try:
-            return subprocess.run(self.command(), env=self.environment(os.environ), cwd=PROJ_ROOT).returncode
+            # Code de sortie du serveur renvoyé tel quel (check=False) : main() le transmet au shell
+            return subprocess.run(
+                self.command(), env=self.environment(os.environ), cwd=PROJ_ROOT, check=False
+            ).returncode
         except KeyboardInterrupt:
             return 0
 

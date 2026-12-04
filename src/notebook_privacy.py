@@ -23,6 +23,7 @@ import copy
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import nbformat
 
@@ -39,6 +40,9 @@ ID_END = r"(?![\d.,])"
 ROW_WITH_CLIENT_ID = re.compile(r"SK_ID_CURR[^\n]*\n(?:[^\n]*\n)?\s*(?:\d+\s+)?" + CLIENT_ID + ID_END)
 NAMED_CLIENT = re.compile(r"[Cc]lient\s+" + CLIENT_ID + ID_END)
 # Dossier personnel Windows, séparateurs \\ ou /
+# Notebook ou cellule au format JSON de nbformat
+NotebookDict = dict[str, Any]
+
 USER_HOME = re.compile(r"[A-Za-z]:[\\/]Users[\\/][^\\/\n\"']+")
 
 
@@ -46,7 +50,7 @@ class NotebookPrivacy:
     """Détection et retrait des sorties à données individuelles d'un notebook."""
 
     @staticmethod
-    def output_text(output: dict) -> str:
+    def output_text(output: NotebookDict) -> str:
         """Texte d'une sortie : flux, texte brut ou tableau HTML."""
         if "text" in output:
             return "".join(output["text"])
@@ -54,13 +58,13 @@ class NotebookPrivacy:
         return "".join("".join(data.get(kind, "")) for kind in ("text/plain", "text/html"))
 
     @classmethod
-    def is_redacted(cls, cell: dict) -> bool:
+    def is_redacted(cls, cell: NotebookDict) -> bool:
         """Vrai si les sorties de la cellule se réduisent déjà à la note de retrait."""
         outputs = cell.get("outputs", [])
         return len(outputs) == 1 and cls.output_text(outputs[0]) == REDACTION_NOTE
 
     @classmethod
-    def shows_individual_data(cls, cell: dict) -> bool:
+    def shows_individual_data(cls, cell: NotebookDict) -> bool:
         """Vrai si la cellule affiche, ou est déclarée afficher, des données individuelles."""
         if cell.get("cell_type") != "code" or not cell.get("outputs") or cls.is_redacted(cell):
             return False
@@ -70,7 +74,7 @@ class NotebookPrivacy:
         return bool(ROW_WITH_CLIENT_ID.search(text) or NAMED_CLIENT.search(text))
 
     @classmethod
-    def cells_with_local_paths(cls, notebook: dict) -> list[int]:
+    def cells_with_local_paths(cls, notebook: NotebookDict) -> list[int]:
         """Positions des cellules dont une sortie contient un chemin du dossier personnel."""
         return [
             i
@@ -80,7 +84,7 @@ class NotebookPrivacy:
         ]
 
     @staticmethod
-    def _strip_local_paths(cell: dict) -> None:
+    def _strip_local_paths(cell: NotebookDict) -> None:
         """Remplace, dans les sorties texte de la cellule, le dossier personnel par « ~ »."""
         for output in cell.get("outputs", []):
             if "text" in output:
@@ -92,12 +96,12 @@ class NotebookPrivacy:
                 output["traceback"] = [USER_HOME.sub("~", line) for line in output["traceback"]]
 
     @classmethod
-    def individual_cells(cls, notebook: dict) -> list[int]:
+    def individual_cells(cls, notebook: NotebookDict) -> list[int]:
         """Positions des cellules dont les sorties sont à retirer."""
         return [i for i, cell in enumerate(notebook["cells"]) if cls.shows_individual_data(cell)]
 
     @classmethod
-    def redact(cls, notebook: dict) -> tuple[dict, list[int]]:
+    def redact(cls, notebook: NotebookDict) -> tuple[NotebookDict, list[int]]:
         """Renvoie une copie publiable du notebook et les positions des cellules modifiées.
 
         Les sorties à données individuelles sont remplacées par une note ; les chemins du
@@ -115,7 +119,7 @@ class NotebookPrivacy:
         return redacted, positions
 
 
-def _write(path: Path, notebook: dict) -> None:
+def _write(path: Path, notebook: NotebookDict) -> None:
     """Écrit le notebook en conservant ses fins de ligne d'origine."""
     crlf = b"\r\n" in path.read_bytes()[:4000]
     text = nbformat.writes(nbformat.from_dict(notebook))

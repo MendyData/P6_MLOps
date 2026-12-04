@@ -8,10 +8,12 @@ Règle de décision : prédire 1 (refus) si P(TARGET = 1) >= seuil.
 
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import lightgbm as lgb
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer, make_column_selector
@@ -36,11 +38,18 @@ from src.config import COST_FN, COST_FP, RANDOM_STATE
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)
 
+# Étiquettes (0/1) ou probabilités : tableau numpy, série pandas ou liste
+Vector = npt.ArrayLike
+# Plis de validation croisée : couples (indices d'entraînement, indices de validation)
+Folds = Iterable[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]
+
 
 # ---------------------------------------------------------------------------
 # Coût métier et seuil
 # ---------------------------------------------------------------------------
-def business_cost(y_true, y_pred, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> dict:
+def business_cost(
+    y_true: Vector, y_pred: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP
+) -> dict[str, float | int]:
     """Coût métier à partir de la matrice de confusion.
 
     Coût total = cost_fn x FN + cost_fp x FP ; coût moyen = coût total / nombre d'observations.
@@ -50,7 +59,7 @@ def business_cost(y_true, y_pred, cost_fn: float = COST_FN, cost_fp: float = COS
     total = cost_fn * fn + cost_fp * fp
     return {
         "cost_total": float(total),
-        "cost_mean": float(total / len(y_true)),
+        "cost_mean": float(total / np.size(y_true)),
         "fn": int(fn),
         "fp": int(fp),
         "tn": int(tn),
@@ -59,39 +68,48 @@ def business_cost(y_true, y_pred, cost_fn: float = COST_FN, cost_fp: float = COS
 
 
 def cost_curve(
-    y_true, proba, thresholds=THRESHOLDS, cost_fn: float = COST_FN, cost_fp: float = COST_FP
+    y_true: Vector,
+    proba: Vector,
+    thresholds: npt.NDArray[np.float64] = THRESHOLDS,
+    cost_fn: float = COST_FN,
+    cost_fp: float = COST_FP,
 ) -> pd.DataFrame:
     """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn)."""
-    y_true = np.asarray(y_true)
-    proba = np.asarray(proba)
-    pos, neg = proba[y_true == 1], proba[y_true == 0]
+    labels = np.asarray(y_true)
+    scores = np.asarray(proba, dtype=float)
+    pos, neg = scores[labels == 1], scores[labels == 0]
     # Pour un seuil t : FN = positifs avec p < t ; FP = négatifs avec p >= t
     fn = np.searchsorted(np.sort(pos), thresholds, side="left")
     fp = len(neg) - np.searchsorted(np.sort(neg), thresholds, side="left")
     total = cost_fn * fn + cost_fp * fp
     return pd.DataFrame(
-        {"threshold": thresholds, "fn": fn, "fp": fp, "cost_total": total, "cost_mean": total / len(y_true)}
+        {"threshold": thresholds, "fn": fn, "fp": fp, "cost_total": total, "cost_mean": total / len(labels)}
     )
 
 
-def best_threshold(y_true, proba, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> tuple[float, float]:
+def best_threshold(
+    y_true: Vector, proba: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP
+) -> tuple[float, float]:
     """Seuil qui minimise le coût métier, et le coût moyen correspondant."""
     curve = cost_curve(y_true, proba, cost_fn=cost_fn, cost_fp=cost_fp)
-    best = curve.loc[curve["cost_total"].idxmin()]
+    # Premier seuil de coût minimal (position, et non étiquette, pour un typage exact)
+    best = curve.iloc[int(np.argmin(curve["cost_total"].to_numpy()))]
     return float(best["threshold"]), float(best["cost_mean"])
 
 
-def trivial_policy_cost(y_true, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> float:
+def trivial_policy_cost(y_true: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> float:
     """Coût moyen de la meilleure politique sans modèle : tout accepter ou tout refuser.
 
     Tout accepter coûte cost_fn par demande en défaut ; tout refuser, cost_fp par bonne
     demande. Un modèle utile doit faire mieux que le moins coûteux des deux.
     """
-    default_rate = float(np.mean(y_true))
+    default_rate = float(np.mean(np.asarray(y_true, dtype=float)))
     return min(cost_fn * default_rate, cost_fp * (1 - default_rate))
 
 
-def evaluate(y_true, proba, threshold: float, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> dict:
+def evaluate(
+    y_true: Vector, proba: Vector, threshold: float, cost_fn: float = COST_FN, cost_fp: float = COST_FP
+) -> dict[str, float | int]:
     """Toutes les métriques du projet pour des probabilités et un seuil donnés.
 
     - classement : roc_auc, pr_auc (average precision) ;
@@ -99,28 +117,28 @@ def evaluate(y_true, proba, threshold: float, cost_fn: float = COST_FN, cost_fp:
     - décision au seuil : accuracy, precision, recall, f1, matrice de confusion ;
     - coût métier total et moyen.
     """
-    y_true = np.asarray(y_true)
-    proba = np.asarray(proba)
-    y_pred = (proba >= threshold).astype(int)
-    metrics = {
-        "roc_auc": roc_auc_score(y_true, proba),
-        "pr_auc": average_precision_score(y_true, proba),
-        "brier": brier_score_loss(y_true, proba),
-        "log_loss": log_loss(y_true, np.clip(proba, 1e-15, 1 - 1e-15)),
-        "accuracy": accuracy_score(y_true, y_pred),
-        "precision": precision_score(y_true, y_pred, zero_division=0),
-        "recall": recall_score(y_true, y_pred),
-        "f1": f1_score(y_true, y_pred),
-        "threshold": threshold,
+    labels = np.asarray(y_true)
+    scores = np.asarray(proba, dtype=float)
+    y_pred = (scores >= threshold).astype(int)
+    metrics: dict[str, float | int] = {
+        "roc_auc": float(roc_auc_score(labels, scores)),
+        "pr_auc": float(average_precision_score(labels, scores)),
+        "brier": float(brier_score_loss(labels, scores)),
+        "log_loss": float(log_loss(labels, np.clip(scores, 1e-15, 1 - 1e-15))),
+        "accuracy": float(accuracy_score(labels, y_pred)),
+        "precision": float(precision_score(labels, y_pred, zero_division=0)),
+        "recall": float(recall_score(labels, y_pred)),
+        "f1": float(f1_score(labels, y_pred)),
+        "threshold": float(threshold),
     }
-    metrics.update(business_cost(y_true, y_pred, cost_fn, cost_fp))
+    metrics.update(business_cost(labels, y_pred, cost_fn, cost_fp))
     return metrics
 
 
 # ---------------------------------------------------------------------------
 # Prétraitement
 # ---------------------------------------------------------------------------
-def _one_hot_name(feature: str, category) -> str:
+def _one_hot_name(feature: str, category: object) -> str:
     """Nom de colonne one-hot sans caractère spécial (refusés par LightGBM).
 
     Exemple : NAME_TYPE_SUITE = "Spouse, partner" -> NAME_TYPE_SUITE_Spouse_partner
@@ -148,7 +166,9 @@ def make_preprocessor(scale: bool, min_frequency: int = 100) -> ColumnTransforme
         ),
     )
     if scale:
-        numeric = make_pipeline(SimpleImputer(strategy="median", add_indicator=True), StandardScaler())
+        numeric: Pipeline | str = make_pipeline(
+            SimpleImputer(strategy="median", add_indicator=True), StandardScaler()
+        )
     else:
         numeric = "passthrough"
     preprocessor = ColumnTransformer(
@@ -158,7 +178,8 @@ def make_preprocessor(scale: bool, min_frequency: int = 100) -> ColumnTransforme
         ],
         verbose_feature_names_out=False,
     )
-    return preprocessor.set_output(transform="pandas")
+    preprocessor.set_output(transform="pandas")
+    return preprocessor
 
 
 # ---------------------------------------------------------------------------
@@ -209,7 +230,7 @@ def undersample(
 # ---------------------------------------------------------------------------
 # Validation croisée avec prédictions out-of-fold
 # ---------------------------------------------------------------------------
-def make_folds(y: pd.Series, n_splits: int = 5) -> list[tuple[np.ndarray, np.ndarray]]:
+def make_folds(y: pd.Series, n_splits: int = 5) -> list[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]:
     """Plis stratifiés fixés une fois pour toutes : toutes les expériences utilisent les mêmes."""
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=RANDOM_STATE)
     return list(skf.split(np.zeros(len(y)), y))
@@ -219,14 +240,15 @@ def make_folds(y: pd.Series, n_splits: int = 5) -> list[tuple[np.ndarray, np.nda
 class CVResult:
     """Résultats d'une validation croisée."""
 
-    oof: np.ndarray  # probabilité out-of-fold de chaque demande du train
-    fold_auc: list = field(default_factory=list)  # AUC de validation par pli
-    fold_train_auc: list = field(default_factory=list)  # AUC sur le pli d'entraînement (sur-apprentissage)
-    best_iterations: list = field(default_factory=list)  # nombre d'arbres retenu (LightGBM)
+    oof: npt.NDArray[np.float64]  # probabilité out-of-fold de chaque demande du train
+    fold_auc: list[float] = field(default_factory=list)  # AUC de validation par pli
+    # AUC sur le pli d'entraînement, pour mesurer le sur-apprentissage
+    fold_train_auc: list[float] = field(default_factory=list)
+    best_iterations: list[int] = field(default_factory=list)  # nombre d'arbres retenu (LightGBM)
     fit_seconds: float = 0.0
     from_cache: bool = False  # vrai si le résultat est relu dans le cache (src/modeling/cv_cache.py)
 
-    def summary(self, y) -> dict:
+    def summary(self, y: Vector) -> dict[str, float | int]:
         """AUC moyenne et écart-type par pli, seuil optimal et métriques OOF à ce seuil."""
         threshold, _ = best_threshold(y, self.oof)
         metrics = evaluate(y, self.oof, threshold)
@@ -247,7 +269,7 @@ def cross_validate_oof(
     pipeline: Pipeline,
     X: pd.DataFrame,
     y: pd.Series,
-    folds,
+    folds: Folds,
     resample: bool = False,
     train_auc_sample: int = 50_000,
 ) -> CVResult:
@@ -266,13 +288,13 @@ def cross_validate_oof(
         fitted = fit_pipeline(clone(pipeline), X_tr, y_tr)
 
         result.oof[valid_idx] = fitted.predict_proba(X.iloc[valid_idx])[:, 1]
-        result.fold_auc.append(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx]))
+        result.fold_auc.append(float(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx])))
 
         sample = X_tr.sample(min(train_auc_sample, len(X_tr)), random_state=RANDOM_STATE)
         result.fold_train_auc.append(
-            roc_auc_score(y_tr.loc[sample.index], fitted.predict_proba(sample)[:, 1])
+            float(roc_auc_score(y_tr.loc[sample.index], fitted.predict_proba(sample)[:, 1]))
         )
         if isinstance(fitted[-1], lgb.LGBMClassifier):
-            result.best_iterations.append(fitted[-1].best_iteration_)
+            result.best_iterations.append(int(fitted[-1].best_iteration_))
     result.fit_seconds = time.perf_counter() - start
     return result
