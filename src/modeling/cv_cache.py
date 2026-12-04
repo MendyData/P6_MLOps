@@ -18,14 +18,18 @@ peut pas être relu. Limite : un estimateur sans graine (random_state=None) sera
 son premier tirage ; tous les modèles du projet ont une graine. Effacer le dossier du cache
 force un recalcul complet. Le dossier ne doit contenir que des fichiers produits localement :
 leur relecture désérialise des objets Python (pickle).
+
+Le cache est une optimisation : un fichier illisible est recalculé, et une écriture impossible
+(fichier verrouillé, disque plein) est signalée sans faire perdre le résultat calculé.
 """
 
 import hashlib
 import logging
-import os
 import pickle
 import platform
-import tempfile
+import struct
+import zipfile
+import zlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -37,22 +41,28 @@ import sklearn
 from sklearn.base import clone
 from sklearn.pipeline import Pipeline
 
+from src.cache_io import AtomicFile
 from src.config import CV_CACHE_DIR, RANDOM_STATE
 from src.fingerprint import CodeFingerprint
 from src.modeling import train
-from src.modeling.train import CVResult, cross_validate_oof
+from src.modeling.train import CVResult, Folds, cross_validate_oof
 
 DEFAULT_TRAIN_AUC_SAMPLE = 50_000  # même valeur par défaut que cross_validate_oof
-# Erreurs d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions
+# Erreurs de relecture d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions.
+# Toutes conduisent à un recalcul, jamais à un échec du notebook.
 UNREADABLE_CACHE_ERRORS = (
-    OSError,
-    EOFError,
-    pickle.UnpicklingError,
-    AttributeError,
-    ImportError,
-    ModuleNotFoundError,
-    ValueError,
-    TypeError,
+    OSError,  # fichier verrouillé, supprimé entre-temps, illisible
+    EOFError,  # fichier tronqué : fin de flux pickle inattendue
+    pickle.UnpicklingError,  # octets qui ne forment pas un flux pickle valide
+    struct.error,  # en-tête binaire incomplet (tailles, entiers codés)
+    zipfile.BadZipFile,  # conteneur compressé abîmé
+    zlib.error,  # flux compressé tronqué ou corrompu
+    IndexError,  # pile pickle vide ou incohérente après une troncature
+    KeyError,  # mémo pickle incomplet (référence vers un objet jamais écrit)
+    AttributeError,  # classe renommée ou déplacée depuis l'écriture
+    ImportError,  # module disparu (inclut ModuleNotFoundError, sa sous-classe)
+    ValueError,  # tableau numpy de taille incohérente, protocole pickle inconnu
+    TypeError,  # signature de classe modifiée depuis l'écriture
 )
 
 logger = logging.getLogger(__name__)
@@ -70,11 +80,15 @@ class CrossValidationCache:
         pipeline: Pipeline,
         X: pd.DataFrame,
         y: pd.Series,
-        folds: list[tuple[np.ndarray, np.ndarray]],
+        folds: Folds,
         resample: bool = False,
         train_auc_sample: int = DEFAULT_TRAIN_AUC_SAMPLE,
     ) -> CVResult:
-        """Relit le résultat s'il existe pour cette clé, sinon le calcule puis l'enregistre."""
+        """Relit le résultat s'il existe pour cette clé, sinon le calcule puis l'enregistre.
+
+        `folds` doit être une séquence réutilisable (liste de make_folds) : elle est lue une
+        première fois pour la clé, puis une seconde pour le calcul.
+        """
         path = self._directory / f"{self.key(pipeline, X, y, folds, resample, train_auc_sample)}.joblib"
         cached = self._read(path)
         if cached is not None:
@@ -90,7 +104,7 @@ class CrossValidationCache:
         pipeline: Pipeline,
         X: pd.DataFrame,
         y: pd.Series,
-        folds: list[tuple[np.ndarray, np.ndarray]],
+        folds: Folds,
         resample: bool,
         train_auc_sample: int,
     ) -> str:
@@ -131,18 +145,12 @@ class CrossValidationCache:
             return None
         return result
 
-    def _write(self, path: Path, result: CVResult) -> None:
-        """Enregistre le résultat ; l'écriture passe par un fichier temporaire unique puis un renommage.
+    @staticmethod
+    def _write(path: Path, result: CVResult) -> None:
+        """Enregistre le résultat par écriture atomique (src/cache_io.py).
 
-        Le nom temporaire est propre à chaque écriture : deux noyaux qui calculent la même clé
-        ne se gênent pas, et le renommage final est atomique.
+        Une erreur système (fichier verrouillé par un antivirus ou OneDrive, disque plein) est
+        journalisée par AtomicFile.write_tolerant et n'interrompt pas le notebook : le résultat
+        calculé est renvoyé, seule sa relecture ultérieure est perdue.
         """
-        self._directory.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(dir=self._directory, prefix=f"{path.stem}.", suffix=".tmp")
-        os.close(descriptor)
-        try:
-            joblib.dump(result, temporary)
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        AtomicFile(path).write_tolerant(lambda stream: joblib.dump(result, stream))

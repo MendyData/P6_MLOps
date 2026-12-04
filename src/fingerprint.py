@@ -6,7 +6,11 @@ est donc calculée sur l'arbre syntaxique (AST) du module, normalisé :
 
 - commentaires et mise en forme : absents de l'AST, sans effet ;
 - docstrings : retirées, sans effet ;
-- annotations de type : retirées, sans effet (elles ne modifient pas le calcul) ;
+- annotations de type : retirées, sans effet (elles ne modifient pas le calcul), sauf les
+  marqueurs qui changent le comportement d'une dataclass ou d'une classe (ClassVar, InitVar,
+  KW_ONLY, Final) : ils sont conservés sous leur seul nom racine, de sorte que
+  `x: ClassVar[int] = 3` et `x: int = 3` diffèrent, mais pas `typing.ClassVar[int]` et
+  `ClassVar[float]` ;
 - toute autre modification (instruction, constante, nom, appel) : nouvelle empreinte.
 """
 
@@ -14,6 +18,11 @@ import ast
 import hashlib
 import inspect
 from types import ModuleType
+
+# Annotations qui modifient le comportement d'une classe : un champ ClassVar ou KW_ONLY n'est
+# pas un champ de dataclass, un InitVar n'est passé qu'au constructeur, Final interdit la
+# réaffectation. Elles sont repérées par leur nom racine, qualifié ou non (typing.ClassVar).
+BEHAVIOURAL_ANNOTATIONS = frozenset({"ClassVar", "InitVar", "KW_ONLY", "Final"})
 
 
 class _PresentationStripper(ast.NodeTransformer):
@@ -63,10 +72,30 @@ class _PresentationStripper(ast.NodeTransformer):
         node.annotation = None
         return node
 
+    @classmethod
+    def _root_name(cls, annotation: ast.expr) -> str | None:
+        """Nom racine d'une annotation : `ClassVar` pour `typing.ClassVar[int]` ou `'ClassVar[int]'`."""
+        if isinstance(annotation, ast.Subscript):
+            return cls._root_name(annotation.value)
+        if isinstance(annotation, ast.Attribute):
+            return annotation.attr
+        if isinstance(annotation, ast.Name):
+            return annotation.id
+        if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+            # Annotation écrite entre guillemets : analysée comme une expression
+            try:
+                parsed = ast.parse(annotation.value, mode="eval")
+            except SyntaxError:
+                return None
+            return cls._root_name(parsed.body)
+        return None
+
     def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AnnAssign:
-        """Affectation annotée : l'annotation est remplacée par un nom neutre."""
+        """Affectation annotée : un marqueur de comportement est réduit à son nom, le reste neutralisé."""
         self.generic_visit(node)
-        node.annotation = ast.Name(id="_", ctx=ast.Load())
+        root = self._root_name(node.annotation)
+        kept = root if root in BEHAVIOURAL_ANNOTATIONS else "_"
+        node.annotation = ast.Name(id=kept, ctx=ast.Load())
         return node
 
 
