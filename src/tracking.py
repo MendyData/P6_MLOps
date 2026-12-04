@@ -16,11 +16,20 @@ import nbformat
 
 from src.config import PROJ_ROOT
 
-# Fichiers dont une modification change les résultats ; les notebooks et rapports en sont
-# exclus, car leur exécution les modifie elle-même.
+# Chemins dont une modification non commitée rend le commit enregistré insuffisant pour
+# reproduire le run : le code (src, scripts) et les dépendances (pyproject.toml, uv.lock),
+# qui changent les résultats, mais aussi les tests. Une modification des tests ne change pas
+# les résultats ; elle marque pourtant le code comme modifié, choix volontairement prudent :
+# le commit enregistré doit correspondre exactement à l'état vérifié du dépôt. Les notebooks
+# et rapports en sont exclus, car leur exécution les modifie elle-même.
 TRACKED_CODE_PATHS = ("src", "tests", "scripts", "pyproject.toml", "uv.lock")
 TRACKED_LIBRARIES = ("mlflow", "scikit-learn", "lightgbm", "pandas", "numpy", "shap")
 UNKNOWN = "inconnu"
+# Tag de provenance : le run vient-il d'un code non commité ? Lu par la garde de promotion.
+CODE_MODIFIED_TAG = "code_non_commite"
+# Valeurs de ce tag pour lesquelles le commit enregistré ne reproduit pas le run : code
+# modifié (str(True).lower()) ou état inconnu.
+NON_REPRODUCIBLE_CODE_STATES = ("true", UNKNOWN)
 GIT_TIMEOUT_SECONDS = 30
 
 
@@ -49,7 +58,7 @@ class RunProvenance:
         modified = UNKNOWN if self.code_modified is None else str(self.code_modified).lower()
         return {
             "git_commit": self.git_commit,
-            "code_non_commite": modified,
+            CODE_MODIFIED_TAG: modified,
             **{f"version_{name}": value for name, value in self.library_versions.items()},
         }
 
