@@ -39,6 +39,7 @@ def metrics(
     baseline: float = 0.807,
     data_version: str = "abc",
     serving_checked: bool = True,
+    code_modified: str | None = "false",
 ) -> VersionMetrics:
     """Construit des métriques de version plausibles pour les tests de la garde."""
     return VersionMetrics(
@@ -49,6 +50,7 @@ def metrics(
         baseline_cost_mean=baseline,
         data_version=data_version,
         serving_checked=serving_checked,
+        code_modified=code_modified,
     )
 
 
@@ -101,6 +103,17 @@ def test_guard_refuses_unchecked_serving():
 def test_guard_refuses_model_no_better_than_trivial_policy():
     refusals = PromotionGuard().refusals(metrics(cost=0.81, oof_cost=0.81, baseline=0.807), champion=None)
     assert len(refusals) == 1 and "triviale" in refusals[0]
+
+
+@pytest.mark.parametrize("state", ["true", "inconnu"])
+def test_guard_refuses_model_from_uncommitted_code(state):
+    refusals = PromotionGuard().refusals(metrics(code_modified=state), champion=None)
+    assert len(refusals) == 1 and "non commité" in refusals[0]
+
+
+def test_guard_accepts_version_registered_before_provenance_tag():
+    # Version antérieure à ce tag : la provenance reste sur le run, la garde ne bloque pas
+    assert PromotionGuard().refusals(metrics(code_modified=None), champion=None) == []
 
 
 def test_guard_refuses_large_oof_holdout_gap():
@@ -173,7 +186,7 @@ def test_promote_moves_candidate_to_champion(registry):
     assert champion.version == version.version
     assert champion.tags["validation"] == "valide"
     assert CANDIDATE_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
-    assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79)
+    assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79, code_modified=None)
 
 
 def _registered(manager, run_id, model_uri, tags):

@@ -26,6 +26,8 @@ from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
 CANDIDATE_ALIAS = "candidate"
 CHAMPION_ALIAS = "champion"
 SERVING_CHECKED_TAG = "serving_checked"
+# Tag de provenance copié du run final : le modèle vient-il d'un code non commité ?
+CODE_MODIFIED_TAG = "code_non_commite"
 # Tags numériques posés à l'enregistrement de la version, lus par la garde de promotion
 METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baseline_cost_mean")
 REQUIRED_TAGS = (*METRIC_TAGS, "data_version")
@@ -55,6 +57,7 @@ class VersionMetrics:
     baseline_cost_mean: float
     data_version: str
     serving_checked: bool
+    code_modified: str | None = None  # "true", "false", "inconnu", ou None (tag absent)
 
     @classmethod
     def from_model_version(cls, model_version: ModelVersion) -> "VersionMetrics":
@@ -78,6 +81,7 @@ class VersionMetrics:
             version=str(model_version.version),
             data_version=tags["data_version"],
             serving_checked=tags.get(SERVING_CHECKED_TAG) == "true",
+            code_modified=tags.get(CODE_MODIFIED_TAG),
             **values,
         )
 
@@ -88,9 +92,14 @@ class PromotionGuard:
 
     La garde ne sélectionne pas de modèle : le modèle et son seuil ont été choisis sur les
     prédictions out-of-fold. Contrôles sur la version seule : AUC non suspecte, serving
-    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu. Face à un
-    champion construit sur les mêmes données, la comparaison porte sur le coût OOF : le jeu
-    d'évaluation n'oriente ainsi aucun choix entre versions et reste un contrôle.
+    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu, code
+    commité. Face à un champion construit sur les mêmes données, la comparaison porte sur le
+    coût OOF : le jeu d'évaluation n'oriente ainsi aucun choix entre versions et reste un
+    contrôle.
+
+    Limite : le coût OOF d'une nouvelle version est celui du gagnant de sa recherche, donc
+    légèrement optimiste, et la comparaison n'a pas de marge de bruit. Elle protège contre une
+    régression nette, pas contre une différence inférieure à la variation entre plis.
     """
 
     auc_suspicion_threshold: float = AUC_SUSPICION_THRESHOLD
@@ -128,6 +137,11 @@ class PromotionGuard:
             reasons.append(
                 f"coût moyen {candidate.holdout_cost_mean:.4f} non inférieur à celui de la "
                 f"meilleure politique triviale ({candidate.baseline_cost_mean:.4f})"
+            )
+        if candidate.code_modified in ("true", "inconnu"):
+            reasons.append(
+                f"modèle issu d'un code non commité ou d'état inconnu ({CODE_MODIFIED_TAG} = "
+                f"{candidate.code_modified}) : le commit enregistré ne le reproduit pas"
             )
         gap = abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
         if gap > self.max_cost_gap:
