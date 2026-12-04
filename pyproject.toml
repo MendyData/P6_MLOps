@@ -30,6 +30,54 @@ packages = ["src"]
 dev = [
     "ipykernel>=7.4.0",
     "ipywidgets>=8.1.9",
+    "mypy>=2.4.1",
     "nbconvert>=7.17.2",
+    "pandas-stubs>=3.1.2.261202",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
 ]
+
+# --- Qualité du code ---------------------------------------------------------
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = ["notebooks", "reports"]
+
+[tool.ruff.lint]
+# Erreurs, imports, modernisation, bugs probables, simplifications, pylint (avertissements)
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "PLW", "RUF"]
+# RUF001-003 : les caractères typographiques français (apostrophe, espaces) sont voulus
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+strict = true
+warn_unreachable = true
+# Fonctions de bibliothèques non annotées (pas de stubs publiés) appelables depuis du code typé
+untyped_calls_exclude = ["nbformat", "mlflow"]
+# Bibliothèques sans annotations de type publiées
+[[tool.mypy.overrides]]
+module = ["sklearn.*", "lightgbm.*", "shap.*", "joblib.*", "kagglehub.*", "seaborn.*"]
+ignore_missing_imports = true
+
+# PythonModel de MLflow n'est pas annoté : la sous-classe CreditScoringModel l'accepte
+[[tool.mypy.overrides]]
+module = ["src.modeling.predict"]
+disallow_subclassing_any = false
+
+# --- Tests ---------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: démarre un serveur ou une base (plus lent)"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_empty = true
