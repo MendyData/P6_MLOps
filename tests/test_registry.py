@@ -184,3 +184,18 @@ def test_manager_refuses_client_on_another_registry(tmp_path: Path, registry):
     other = MlflowClient(registry_uri=f"sqlite:///{(tmp_path / 'autre.db').as_posix()}")
     with pytest.raises(ValueError, match="registre"):
         ModelRegistryManager(other, MODEL_NAME)
+
+
+def test_non_finite_metrics_are_rejected(registry):
+    manager, run_id, model_uri, _ = registry
+    tags = {"holdout_roc_auc": "nan", "holdout_cost_mean": "0.48", "data_version": "abc"}
+    version = _registered(manager, run_id, model_uri, tags)
+    manager.mark_candidate(version)
+    with pytest.raises(ValueError, match="non finie"):
+        manager.promote(version)
+
+
+def test_manager_refuses_model_name_that_breaks_filters(registry):
+    _, _, _, client = registry
+    with pytest.raises(ValueError, match="nom de modèle"):
+        ModelRegistryManager(client, "modele'; drop")

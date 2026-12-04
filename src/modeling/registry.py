@@ -10,6 +10,8 @@ Le gestionnaire s'appuie sur ``mlflow.register_model``, qui résout les URI des 
 journalisés (``models:/m-...``) : le client doit donc viser le même registre que MLflow.
 """
 
+import math
+import re
 from dataclasses import dataclass
 
 import mlflow
@@ -22,6 +24,8 @@ from src.config import AUC_SUSPICION_THRESHOLD
 CANDIDATE_ALIAS = "candidate"
 CHAMPION_ALIAS = "champion"
 REQUIRED_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "data_version")
+# Noms de modèles sans apostrophe ni espace : ils sont insérés dans les filtres de recherche MLflow
+MODEL_NAME_PATTERN = re.compile(r"[\w.\-]+")
 
 
 class PromotionRefusedError(RuntimeError):
@@ -47,10 +51,18 @@ class VersionMetrics:
                 f"Version {model_version.version} de {model_version.name} : tags manquants "
                 f"{missing}, impossible d'évaluer la promotion"
             )
+        auc = float(tags["holdout_roc_auc"])
+        cost = float(tags["holdout_cost_mean"])
+        # Une valeur NaN rendrait toutes les comparaisons de la garde fausses, donc la passerait
+        if not (math.isfinite(auc) and math.isfinite(cost)):
+            raise ValueError(
+                f"Version {model_version.version} de {model_version.name} : mesure non finie "
+                f"(ROC-AUC {auc}, coût {cost}), impossible d'évaluer la promotion"
+            )
         return cls(
             version=str(model_version.version),
-            holdout_roc_auc=float(tags["holdout_roc_auc"]),
-            holdout_cost_mean=float(tags["holdout_cost_mean"]),
+            holdout_roc_auc=auc,
+            holdout_cost_mean=cost,
             data_version=tags["data_version"],
         )
 
@@ -95,6 +107,10 @@ class ModelRegistryManager:
     """Opérations du registre pour un modèle enregistré donné."""
 
     def __init__(self, client: MlflowClient, model_name: str) -> None:
+        if not MODEL_NAME_PATTERN.fullmatch(model_name):
+            raise ValueError(
+                f"nom de modèle invalide : {model_name!r} (lettres, chiffres, point, tiret, tiret bas)"
+            )
         # register_model passe par le registre global : refuser un client qui en vise un autre
         if client._registry_uri != mlflow.get_registry_uri():
             raise ValueError(

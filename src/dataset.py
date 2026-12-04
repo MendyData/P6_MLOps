@@ -134,9 +134,17 @@ class ModelingDataLoader:
         holdout_path = self.processed_dir / "holdout.parquet"
         if not holdout_path.exists():
             raise FileNotFoundError(f"Fichier du holdout introuvable : {holdout_path}")
+        holdout = pd.read_parquet(holdout_path)
+        # Contrôle de séparation : aucune demande à la fois en apprentissage et en évaluation
+        common = development.index.intersection(holdout.index)
+        if not common.empty:
+            raise ValueError(
+                f"{len(common)} demandes communes à train.parquet et holdout.parquet : "
+                "régénérer les données avec V2_02"
+            )
         return ModelingData(
             train=development,
-            evaluation=pd.read_parquet(holdout_path),
+            evaluation=holdout,
             evaluation_name="holdout",
             evaluation_version=file_fingerprint(holdout_path),
         )

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.config import QUICK_RUN_TRAIN_FRACTION, RANDOM_STATE
 from src.dataset import ModelingDataLoader, file_fingerprint
 
 N_DEV = 5_000
@@ -45,7 +46,7 @@ def test_quick_run_keeps_historical_training_sample(processed_dir: Path):
     # Comportement constant : même échantillon d'apprentissage qu'avant la garde
     full = pd.read_parquet(processed_dir / "train.parquet")
     data = ModelingDataLoader(processed_dir, quick_run=True).load()
-    pd.testing.assert_frame_equal(data.train, full.sample(frac=0.2, random_state=42))
+    pd.testing.assert_frame_equal(data.train, full.sample(frac=QUICK_RUN_TRAIN_FRACTION, random_state=RANDOM_STATE))
 
 
 def test_quick_run_evaluation_has_holdout_proportion_and_is_stratified(processed_dir: Path):
@@ -75,4 +76,11 @@ def test_full_run_reads_holdout(processed_dir: Path):
 
 def test_full_run_without_holdout_fails_explicitly(processed_dir: Path):
     with pytest.raises(FileNotFoundError, match="holdout"):
+        ModelingDataLoader(processed_dir, quick_run=False).load()
+
+
+def test_full_run_refuses_overlap_between_train_and_holdout(processed_dir: Path):
+    # Une demande présente dans les deux fichiers fausserait l'évaluation finale
+    pd.read_parquet(processed_dir / "train.parquet").head(10).to_parquet(processed_dir / "holdout.parquet")
+    with pytest.raises(ValueError, match="communes"):
         ModelingDataLoader(processed_dir, quick_run=False).load()
