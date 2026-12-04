@@ -13,6 +13,7 @@ from src.config import (
     DEFAULT_MLFLOW_TRACKING_URI,
     SERVER_ONLY_VARIABLES,
     load_project_env,
+    read_cost,
     resolve_tracking_uri,
 )
 
@@ -66,3 +67,19 @@ class TestLoadProjectEnv:
         environ: dict[str, str] = {}
         load_project_env(tmp_path / ".env", environ)
         assert environ == {}
+
+
+class TestReadCost:
+    """Les coûts métier lus dans l'environnement sont validés."""
+
+    def test_valeur_par_defaut_et_lecture(self) -> None:
+        """Absent ou vide : valeur par défaut ; sinon la valeur lue."""
+        assert read_cost({}, "COST_FN", 10.0) == 10.0
+        assert read_cost({"COST_FN": " "}, "COST_FN", 10.0) == 10.0
+        assert read_cost({"COST_FN": "20"}, "COST_FN", 10.0) == 20.0
+
+    @pytest.mark.parametrize("raw", ["dix", "0", "-1", "nan", "inf"])
+    def test_valeur_invalide_refusee(self, raw: str) -> None:
+        """Non numérique, nul, négatif ou non fini : erreur explicite nommant la variable."""
+        with pytest.raises(ValueError, match="COST_FN"):
+            read_cost({"COST_FN": raw}, "COST_FN", 10.0)

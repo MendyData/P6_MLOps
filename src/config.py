@@ -6,6 +6,7 @@ Importer ce module depuis n'importe où (notebook, script) donne les mêmes chem
 """
 
 import json
+import math
 import os
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
@@ -62,9 +63,29 @@ RANDOM_STATE = 42  # graine unique : séparation holdout, plis, modèles
 HOLDOUT_SIZE = 0.2  # part de application_train mise de côté pour l'évaluation finale
 QUICK_RUN_TRAIN_FRACTION = 0.2  # part du développement utilisée par l'exécution de contrôle
 
+
+
+def read_cost(environ: Mapping[str, str], name: str, default: float) -> float:
+    """Coût métier lu dans l'environnement : un nombre fini strictement positif.
+
+    Une valeur invalide arrête le projet avec un message explicite, au lieu de fausser en
+    silence tous les coûts, seuils et comparaisons de modèles.
+    """
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} doit être un nombre (valeur lue : {raw!r})") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} doit être un nombre fini strictement positif (valeur lue : {raw!r})")
+    return value
+
+
 # Coûts métier des erreurs, modifiables par variable d'environnement sans toucher au code
-COST_FN = float(os.getenv("COST_FN", "10"))  # client en difficulté accepté (perte en capital)
-COST_FP = float(os.getenv("COST_FP", "1"))  # bon client refusé (marge perdue)
+COST_FN = read_cost(os.environ, "COST_FN", 10.0)  # client en difficulté accepté (perte en capital)
+COST_FP = read_cost(os.environ, "COST_FP", 1.0)  # bon client refusé (marge perdue)
 
 # ROC-AUC du premier du challenge Kaggle : au-delà, suspecter une fuite ou un surapprentissage
 AUC_SUSPICION_THRESHOLD = 0.82
