@@ -11,6 +11,7 @@ from sklearn.pipeline import Pipeline
 
 from src.modeling.predict import CreditScoringModel
 from src.modeling.train import (
+    THRESHOLDS,
     best_threshold,
     business_cost,
     cost_curve,
@@ -40,14 +41,53 @@ def test_cost_curve_matches_business_cost():
         assert row["cost_total"] == expected["cost_total"]
 
 
+def test_cost_curve_with_non_default_costs_matches_business_cost():
+    # Coûts différents de 10 et 1 : la courbe vectorisée doit suivre les coûts transmis
+    rng = np.random.default_rng(2)
+    y_true = rng.integers(0, 2, 300)
+    proba = rng.random(300)
+    curve = cost_curve(y_true, proba, cost_fn=3, cost_fp=2)
+    for _, row in curve.iterrows():
+        expected = business_cost(y_true, (proba >= row["threshold"]).astype(int), cost_fn=3, cost_fp=2)
+        assert row["cost_total"] == expected["cost_total"]
+        assert row["cost_total"] == 3 * expected["fn"] + 2 * expected["fp"]
+
+
+def test_cost_curve_matches_business_cost_with_ties_on_full_grid():
+    # Probabilités arrondies à 2 décimales : beaucoup sont exactement égales à un seuil de la
+    # grille ; la règle « 1 si p >= seuil » doit être appliquée de la même façon des deux côtés
+    rng = np.random.default_rng(3)
+    y_true = rng.integers(0, 2, 1_000)
+    proba = np.round(rng.random(1_000), 2)
+    curve = cost_curve(y_true, proba)
+    assert np.isin(proba, THRESHOLDS).mean() > 0.9  # ex aequo effectivement présents
+    for _, row in curve.iterrows():
+        expected = business_cost(y_true, (proba >= row["threshold"]).astype(int))
+        assert (row["fn"], row["fp"], row["cost_total"]) == (
+            expected["fn"],
+            expected["fp"],
+            expected["cost_total"],
+        )
+
+
+def test_cost_curve_probability_equal_to_threshold_is_refused():
+    # Deux probabilités 0,5 : au seuil 0,5 les deux sont refusées (1 FP),
+    # au seuil 0,505 les deux sont acceptées (1 FN)
+    curve = cost_curve(np.array([1, 0]), np.array([0.5, 0.5]), thresholds=np.array([0.5, 0.505]))
+    assert curve[["fn", "fp"]].to_numpy().tolist() == [[0, 1], [1, 0]]
+
+
 def test_best_threshold_follows_cost_ratio():
-    # Plus un faux négatif coûte cher, plus le seuil optimal est bas
-    rng = np.random.default_rng(1)
-    y_true = rng.integers(0, 2, 2_000)
-    proba = np.clip(0.3 * y_true + rng.random(2_000) * 0.7, 0, 1)
+    # Plus un faux négatif coûte cher, plus le seuil optimal est bas.
+    # Défauts à 0,3 et 0,8 ; non-défauts à 0,1, 0,4, 0,5 et 0,6.
+    # FN à 2 : refuser seulement 0,8 (seuil 0,605) coûte 1 FN x 2 = 2, contre 3 FP = 3 pour
+    # refuser aussi 0,3 (seuil 0,105). FN à 20 : le seuil 0,105 (3 FP = 3) bat 1 FN = 20.
+    y_true = np.array([1, 1, 0, 0, 0, 0])
+    proba = np.array([0.3, 0.8, 0.1, 0.4, 0.5, 0.6])
     low_cost_threshold, _ = best_threshold(y_true, proba, cost_fn=2, cost_fp=1)
     high_cost_threshold, _ = best_threshold(y_true, proba, cost_fn=20, cost_fp=1)
-    assert high_cost_threshold <= low_cost_threshold
+    assert high_cost_threshold < low_cost_threshold
+    assert (high_cost_threshold, low_cost_threshold) == pytest.approx((0.105, 0.605))
 
 
 @pytest.fixture

@@ -35,6 +35,13 @@ def test_evaluate_matrice_de_confusion_et_cout() -> None:
     assert metrics["cost_mean"] == pytest.approx(11 / 6)
 
 
+def test_evaluate_couts_non_par_defaut() -> None:
+    """Coûts FN = 5 et FP = 2 transmis : coût = 5 x FN + 2 x FP exactement (1 FN, 1 FP -> 7)."""
+    metrics = evaluate(Y_TRUE, PROBA, THRESHOLD, cost_fn=5, cost_fp=2)
+    assert metrics["cost_total"] == 5 * metrics["fn"] + 2 * metrics["fp"] == 7.0
+    assert metrics["cost_mean"] == pytest.approx(7 / 6)
+
+
 def test_evaluate_metriques_de_decision() -> None:
     """Précision, rappel, F1 et accuracy au seuil, calculés à la main."""
     metrics = evaluate(Y_TRUE, PROBA, THRESHOLD)
