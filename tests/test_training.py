@@ -90,6 +90,49 @@ def test_validation_croisee_reproductible(credit_data: tuple[pd.DataFrame, pd.Se
     assert first.fold_auc == second.fold_auc and first.best_iterations == second.best_iterations
 
 
+@pytest.mark.parametrize("resample", [False, True])
+def test_arret_anticipe_lightgbm_sans_ligne_de_validation(
+    credit_data: tuple[pd.DataFrame, pd.Series], monkeypatch: pytest.MonkeyPatch, resample: bool
+) -> None:
+    """LightGBM : lignes d'ajustement et d'arrêt anticipé tirées du seul pli d'entraînement.
+
+    Le nombre d'arbres est fixé sur eval_X : une ligne du pli de validation dans eval_X
+    serait une fuite, même si elle ne sert jamais à ajuster les arbres.
+    """
+    from lightgbm import LGBMClassifier
+
+    X, y = credit_data
+    # Index non contigu, comme après la séparation du holdout : seule l'étiquette fait foi
+    X = X.set_axis(np.arange(5000, 5000 + len(X)))
+    y = y.set_axis(X.index)
+    folds = make_folds(y, n_splits=3)
+    calls: list[tuple[pd.Index, pd.Index]] = []
+    original_fit = LGBMClassifier.fit
+
+    def spy(self, X_fit, y_fit, *args, **kwargs):
+        calls.append((X_fit.index, kwargs["eval_X"].index))
+        return original_fit(self, X_fit, y_fit, *args, **kwargs)
+
+    monkeypatch.setattr(LGBMClassifier, "fit", spy)
+    model = Pipeline(
+        [
+            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("model", LGBMClassifier(n_estimators=30, random_state=0, verbose=-1)),
+        ]
+    )
+    result = cross_validate_oof(model, X, y, folds, resample=resample, train_auc_sample=100)
+
+    assert len(calls) == len(folds)
+    for (fit_index, stop_index), (train_idx, valid_idx) in zip(calls, folds, strict=True):
+        assert len(fit_index) > 0 and len(stop_index) > 0
+        assert fit_index.isin(X.index[train_idx]).all()
+        assert stop_index.isin(X.index[train_idx]).all()
+        assert not fit_index.isin(X.index[valid_idx]).any()
+        assert not stop_index.isin(X.index[valid_idx]).any()
+        assert not fit_index.isin(stop_index).any()  # arrêt anticipé hors données d'ajustement
+    assert len(result.best_iterations) == len(folds)
+
+
 def test_plis_stratifies_respectent_le_desequilibre(data) -> None:
     """Chaque pli de validation garde le taux de défaut global (10 %) à une demande près."""
     _, y = data
