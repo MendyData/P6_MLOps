@@ -6,6 +6,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Délai de maturation : une version n'est proposée que trois jours après sa publication,
+    # le temps qu'une version compromise ou défectueuse soit détectée et retirée.
+    cooldown:
+      default-days: 3
     groups:
       actions:
         patterns: ["*"]
@@ -17,6 +21,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Même délai de maturation que pour les actions
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
     groups:
       outils-de-developpement:
