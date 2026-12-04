@@ -1,26 +1,75 @@
-# Intégration continue : à chaque push et pull request, contrôle que le code est publiable.
-#  1. aucune sortie de notebook ne montre de données de clients individuels (licence Kaggle) ;
-#  2. tous les tests passent, dont l'intégration du serveur MLflow sur une base PostgreSQL.
-# Les données Kaggle ne sont pas dans le dépôt : l'entraînement complet ne tourne pas ici.
+# Intégration continue : chaque modification du code passe trois contrôles bloquants.
+#
+#   1. Qualité du code        : ruff (règles et formatage), mypy strict sur src/, verrou uv à jour.
+#   2. Tests et couverture    : confidentialité des notebooks, tests unitaires, métier, MLflow
+#                               (base PostgreSQL jetable) et SHAP sur données synthétiques,
+#                               couverture minimale de 80 %.
+#   3. Sécurité des dépendances : audit des vulnérabilités connues du verrou (pip-audit) et,
+#                               sur une pull request, revue des dépendances ajoutées.
+#
+# Ce que la CI ne fait pas, volontairement : entraîner le modèle, lancer la validation croisée
+# complète, calculer SHAP sur les vraies données ou lire le holdout. Les données Kaggle ne sont
+# pas redistribuables et le registre MLflow réel est local : ces étapes restent dans les
+# notebooks (exécution de contrôle P6_QUICK_RUN=1, puis exécution complète).
+# La CI ne touche jamais au registre réel et ne promeut aucun modèle.
+#
+# Les noms des jobs sont les contrôles obligatoires de la protection de main : les modifier
+# impose de mettre à jour la règle GitHub (Settings > Rules).
 name: CI
 
 on:
   push:
-    branches: [main, "feature/**"]
+    branches: ["**"]
   pull_request:
     branches: [main]
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PYTHONUTF8: "1"
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+  MPLBACKEND: Agg
+  UV_PYTHON: "3.11"
+
 jobs:
+  quality:
+    name: Qualité du code
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          enable-cache: true
+
+      - name: Verrou des dépendances cohérent avec pyproject.toml
+        run: uv lock --check
+
+      - name: Installer les dépendances figées
+        run: uv sync --locked
+
+      - name: Ruff (règles)
+        run: uv run ruff check src tests --output-format github
+
+      - name: Ruff (formatage)
+        run: uv run ruff format --check src tests
+
+      - name: Typage strict (mypy)
+        run: uv run mypy
+
   tests:
-    name: Confidentialité et tests
+    name: Tests et couverture
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -42,27 +91,74 @@ jobs:
           --health-retries 10
 
     env:
-      PYTHONUTF8: "1"
-      MLFLOW_DISABLE_AGENT_HINT: "1"
       P6_TEST_POSTGRES_URI: postgresql://mlflow_ci:ci_jetable@localhost:5432/mlflow_ci
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
 
       - name: Installer uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
 
-      - name: Installer Python et les dépendances figées (uv.lock)
-        run: |
-          uv python install 3.11
-          uv sync --locked
+      - name: Installer les dépendances figées
+        run: uv sync --locked
 
       - name: Aucune donnée individuelle dans les notebooks publiés
         run: |
           shopt -s globstar nullglob
           uv run python -m src.notebook_privacy --check notebooks/*.ipynb reports/**/*.ipynb
 
-      - name: Tests (unitaires et intégration PostgreSQL)
-        run: uv run pytest -q -rs
+      - name: Tests (unitaires, métier, MLflow, SHAP, intégration PostgreSQL) et couverture
+        # -rs : motif de chaque test ignoré ; le test PostgreSQL ne doit pas l'être ici
+        # (le shell bash de GitHub Actions utilise pipefail : un échec de pytest fait échouer l'étape)
+        run: uv run pytest -q -rs --cov --cov-report=term --cov-report=xml | tee pytest.log
+
+      - name: Le test d'intégration PostgreSQL a bien été exécuté (non ignoré)
+        run: |
+          if grep -E "SKIPPED.*test_mlflow_server_postgres" pytest.log; then
+            echo "::error::Test PostgreSQL ignoré : vérifier P6_TEST_POSTGRES_URI et le service postgres"
+            exit 1
+          fi
+
+      - name: Rapport de couverture
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: couverture
+          path: coverage.xml
+          retention-days: 14
+          if-no-files-found: ignore
+
+  security:
+    name: Sécurité des dépendances
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          enable-cache: true
+
+      # pip-audit interroge la base d'avis de sécurité PyPI (OSV) pour chaque paquet figé.
+      # Il n'a pas de seuil de sévérité : TOUTE vulnérabilité connue fait échouer le job,
+      # ce qui est plus strict que HIGH/CRITICAL. Une exception éventuelle s'écrit avec
+      # --ignore-vuln <identifiant>, justifiée dans ce fichier.
+      - name: Audit des vulnérabilités connues du verrou (pip-audit)
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --format requirements-txt -o requirements-audit.txt
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --disable-pip --no-deps --progress-spinner off
+
+      # Sur une pull request : bloque l'ajout d'une dépendance porteuse d'une vulnérabilité
+      # de sévérité HIGH ou CRITICAL (comparaison des manifestes entre main et la branche).
+      - name: Revue des dépendances ajoutées
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+        with:
+          fail-on-severity: high
