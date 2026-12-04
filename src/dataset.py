@@ -105,6 +105,11 @@ class ModelingData:
 class ModelingDataLoader:
     """Seule source du jeu d'évaluation pour les notebooks 03 et 04 (ADR-0003, G-226).
 
+    Règle résumée, lisible sans ces documents : le holdout est réservé à l'évaluation finale
+    du modèle retenu ; une exécution de contrôle, qui vérifie seulement que la chaîne
+    fonctionne, ne doit ni le lire ni calculer son empreinte, afin qu'aucun choix (variables,
+    hyperparamètres, seuil) ne soit jamais fait en le regardant.
+
     - Exécution complète : tout train.parquet pour l'apprentissage, holdout.parquet pour
       l'évaluation.
     - Mode de contrôle : un échantillon de train.parquet pour l'apprentissage, et un jeu de
