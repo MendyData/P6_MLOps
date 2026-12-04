@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from src.features import (
+    _check_request_count,
     application_features,
     build_features,
     bureau_features,
@@ -152,3 +153,38 @@ def test_build_features_une_ligne_par_demande_sans_fuite(raw_dir: Path) -> None:
     # Client 3 sans historique : compteurs à 0 plutôt que manquants
     assert train.loc[3, "BUREAU_COUNT"] == 0 and train.loc[3, "PREV_COUNT"] == 0
     assert list(train.drop(columns="TARGET").columns) == list(test.columns)
+
+
+# ---------------------------------------------------------------------------
+# Contrôles de cardinalité : exceptions explicites, maintenues sous python -O
+# ---------------------------------------------------------------------------
+def test_build_features_refuse_un_doublon_dans_application_train(raw_dir: Path) -> None:
+    """Un SK_ID_CURR en double dans train arrête la construction avec un message clair."""
+    train = pd.read_csv(raw_dir / "application_train.csv")
+    pd.concat([train, train.iloc[[0]]]).to_csv(raw_dir / "application_train.csv", index=False)
+    with pytest.raises(ValueError, match=r"SK_ID_CURR en double.*\[1\]"):
+        build_features(raw_dir)
+
+
+def test_build_features_refuse_une_demande_commune_a_train_et_test(raw_dir: Path) -> None:
+    """Une demande présente dans train et dans test serait comptée deux fois : refus."""
+    test = pd.read_csv(raw_dir / "application_test.csv")
+    test.assign(SK_ID_CURR=2).to_csv(raw_dir / "application_test.csv", index=False)
+    with pytest.raises(ValueError, match=r"SK_ID_CURR en double.*\[2\]"):
+        build_features(raw_dir)
+
+
+def test_build_features_refuse_une_cible_manquante_dans_train(raw_dir: Path) -> None:
+    """Une demande de train sans TARGET basculerait dans test : la séparation est refusée."""
+    train = pd.read_csv(raw_dir / "application_train.csv")
+    train.assign(TARGET=[0.0, np.nan, 0.0]).to_csv(raw_dir / "application_train.csv", index=False)
+    with pytest.raises(ValueError, match="TARGET"):
+        build_features(raw_dir)
+
+
+def test_controle_du_nombre_de_demandes_apres_jointure() -> None:
+    """Le contrôle de cardinalité signale l'étape fautive et les effectifs observés."""
+    data = pd.DataFrame({"A": [1, 2, 3]})
+    _check_request_count(data, expected=3, step="jointure")  # effectif conforme : aucune erreur
+    with pytest.raises(ValueError, match=r"jointure.*3 demandes au lieu de 2"):
+        _check_request_count(data, expected=2, step="jointure")
