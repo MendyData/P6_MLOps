@@ -1,0 +1,46 @@
+# Livraison continue : une étiquette vX.Y.Z publie une version du projet sur GitHub.
+# La release contient l'archive du pipeline (code, tests, notebooks publiés, dépendances
+# figées), après passage complet de l'intégration continue.
+#
+# Limite assumée : le modèle et le Model Registry restent sur le serveur MLflow local
+# (PostgreSQL + mlartifacts/), et les données Kaggle ne sont pas redistribuables. Aucun
+# modèle n'est donc déployé ici : déployer le serving exigerait un serveur MLflow et un
+# stockage d'artefacts accessibles depuis GitHub, hors du périmètre de ce projet.
+name: CD
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Intégration continue
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Publication de la version
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: Archive du pipeline
+        run: |
+          archive="p6-mlops-${GITHUB_REF_NAME}.zip"
+          zip -r "$archive" README.md pyproject.toml uv.lock .env.example \
+            src tests scripts notebooks/*.ipynb reports -x "*/__pycache__/*"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      - name: Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" \
+            --title "P6 MLOps ${GITHUB_REF_NAME}" \
+            --notes "Pipeline de scoring crédit : code, tests et notebooks exécutés (sorties à données individuelles retirées). Le modèle reste dans le Model Registry du serveur MLflow local."

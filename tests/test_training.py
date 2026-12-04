@@ -1,0 +1,65 @@
+"""Tests anti-fuite de la validation croisée : rééchantillonnage et ajustement par pli.
+
+Exécution depuis la racine du projet : uv run pytest tests/test_training.py
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+
+from src.modeling import train
+from src.modeling.train import cross_validate_oof, make_folds, make_preprocessor, undersample
+
+
+@pytest.fixture
+def data() -> tuple[pd.DataFrame, pd.Series]:
+    """600 demandes, 10 % de défauts, index non contigu comme après la séparation du holdout."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame(rng.normal(size=(600, 3)), columns=["a", "b", "c"], index=np.arange(1000, 1600))
+    y = pd.Series((np.arange(600) % 10 == 0).astype(int), index=X.index)
+    return X, y
+
+
+def pipeline() -> Pipeline:
+    """Régression logistique minimale."""
+    return Pipeline([("pre", make_preprocessor(scale=True)), ("model", LogisticRegression())])
+
+
+def test_undersample_equilibre_sans_doublon(data) -> None:
+    """Sous-échantillonnage 1:1, tous les défauts gardés, aucune ligne dupliquée."""
+    X, y = data
+    X_res, y_res = undersample(X, y)
+    assert y_res.sum() == y.sum() == len(y_res) / 2
+    assert X_res.index.is_unique and X_res.index.isin(X.index).all()
+
+
+def test_aucune_ligne_de_validation_dans_l_apprentissage(data, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chaque pipeline est ajusté sur son seul pli d'entraînement, rééchantillonné ou non."""
+    X, y = data
+    folds = make_folds(y, n_splits=3)
+    seen: list[pd.Index] = []
+    original = train.fit_pipeline
+
+    def spy(pipe, X_fit, y_fit, *args, **kwargs):
+        seen.append(X_fit.index)
+        return original(pipe, X_fit, y_fit, *args, **kwargs)
+
+    monkeypatch.setattr(train, "fit_pipeline", spy)
+    cross_validate_oof(pipeline(), X, y, folds, resample=True)
+    assert len(seen) == len(folds)
+    for fitted_on, (train_idx, valid_idx) in zip(seen, folds):
+        assert fitted_on.isin(X.index[train_idx]).all()
+        assert not fitted_on.isin(X.index[valid_idx]).any()
+
+
+def test_chaque_demande_a_une_prediction_out_of_fold(data) -> None:
+    """Les plis couvrent tout le jeu : une probabilité OOF par demande, une AUC par pli."""
+    X, y = data
+    folds = make_folds(y, n_splits=3)
+    result = cross_validate_oof(pipeline(), X, y, folds)
+    assert not np.isnan(result.oof).any()
+    assert ((result.oof >= 0) & (result.oof <= 1)).all()
+    assert len(result.fold_auc) == len(result.fold_train_auc) == 3
+    assert not result.from_cache
