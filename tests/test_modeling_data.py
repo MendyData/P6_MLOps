@@ -2,15 +2,20 @@
 
 Règle testée (ADR-0003, G-226) : en mode de contrôle, holdout.parquet n'est jamais ouvert ;
 le jeu d'évaluation est tiré de la partie développement, disjoint de l'échantillon d'apprentissage.
+Résumé de la règle, lisible sans ces documents : le holdout est réservé à l'évaluation finale ;
+une exécution de contrôle (vérifier que la chaîne fonctionne) ne doit ni le lire ni calculer son
+empreinte, afin qu'aucune décision ne soit jamais prise en le regardant.
 Exécution depuis la racine du projet : uv run pytest tests/test_modeling_data.py
 """
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
+import src.dataset
 from src.config import QUICK_RUN_TRAIN_FRACTION, RANDOM_STATE
 from src.dataset import ModelingDataLoader, file_fingerprint
 
@@ -34,6 +39,53 @@ def test_quick_run_works_without_holdout_file(processed_dir: Path):
     data = ModelingDataLoader(processed_dir, quick_run=True).load()
     assert data.evaluation_name == "substitut_controle"
     assert len(data.train) > 0 and len(data.evaluation) > 0
+
+
+# Octets qui ne forment pas un fichier Parquet valide : toute lecture échouerait
+INVALID_PARQUET_BYTES = b"SENTINELLE : holdout jamais ouvert en mode de controle"
+
+
+def test_quick_run_never_reads_existing_holdout_file(processed_dir: Path) -> None:
+    """Un holdout présent mais illisible ne gêne pas le mode de contrôle : il n'est pas ouvert."""
+    holdout_path = processed_dir / "holdout.parquet"
+    holdout_path.write_bytes(INVALID_PARQUET_BYTES)
+
+    data = ModelingDataLoader(processed_dir, quick_run=True).load()
+
+    assert data.evaluation_name == "substitut_controle"
+    # La version identifie le substitut à partir de train.parquet, jamais du holdout
+    assert data.evaluation_version == f"{file_fingerprint(processed_dir / 'train.parquet')}-substitut"
+    assert holdout_path.read_bytes() == INVALID_PARQUET_BYTES
+
+
+def test_quick_run_neither_reads_nor_hashes_holdout(
+    processed_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Espions sur la lecture Parquet et l'empreinte : aucun appel ne vise holdout.parquet."""
+    holdout = pd.read_parquet(processed_dir / "train.parquet").head(100)
+    holdout.index = holdout.index + 1_000_000
+    holdout.to_parquet(processed_dir / "holdout.parquet")
+    touched: list[Path] = []
+    real_read_parquet = pd.read_parquet
+    real_fingerprint = src.dataset.file_fingerprint
+
+    def spy_read_parquet(path: Path, *args: Any, **kwargs: Any) -> pd.DataFrame:
+        """Enregistre le chemin lu puis délègue à la vraie lecture."""
+        touched.append(Path(path))
+        return real_read_parquet(path, *args, **kwargs)
+
+    def spy_fingerprint(path: Path) -> str:
+        """Enregistre le chemin haché puis délègue à la vraie empreinte."""
+        touched.append(Path(path))
+        return real_fingerprint(path)
+
+    monkeypatch.setattr(src.dataset.pd, "read_parquet", spy_read_parquet)
+    monkeypatch.setattr(src.dataset, "file_fingerprint", spy_fingerprint)
+
+    ModelingDataLoader(processed_dir, quick_run=True).load()
+
+    assert touched, "les espions doivent observer au moins la lecture de train.parquet"
+    assert all(path.name != "holdout.parquet" for path in touched)
 
 
 def test_quick_run_evaluation_is_disjoint_from_training_sample(processed_dir: Path):
