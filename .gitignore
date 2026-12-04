@@ -117,3 +117,5 @@ CLAUDE.md
 
 # Artefacts du serveur MLflow (modèles, graphiques), stockés hors Git
 /mlartifacts/
+# Notebooks exécutés complets (sorties à données individuelles) : livrable local, jamais publié
+/reports/local/
