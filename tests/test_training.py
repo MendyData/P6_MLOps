@@ -103,3 +103,14 @@ def test_entrainement_refuse_la_cible_et_l_identifiant(data, column: str) -> Non
     X, y = data
     with pytest.raises(ValueError, match="interdites"):
         fit_pipeline(pipeline(), X.assign(**{column: y}), y)
+
+
+def test_plis_incomplets_leve_une_erreur(data) -> None:
+    """Des plis qui ne couvrent pas toutes les demandes laissent des OOF NaN : erreur explicite."""
+    X, y = data
+    folds = make_folds(y, n_splits=3)
+    first_train, first_valid = folds[0]
+    # Deux demandes retirées du premier pli de validation : elles n'ont plus de prédiction OOF
+    incomplete = [(first_train, first_valid[2:]), *folds[1:]]
+    with pytest.raises(ValueError, match="out-of-fold"):
+        cross_validate_oof(pipeline(), X, y, incomplete)

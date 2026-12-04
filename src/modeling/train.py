@@ -48,6 +48,38 @@ Folds = Iterable[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]
 
 
 # ---------------------------------------------------------------------------
+# Contrôle des entrées
+# ---------------------------------------------------------------------------
+def _validated_probabilities(proba: Vector) -> npt.NDArray[np.float64]:
+    """Probabilités sous forme de tableau, après contrôle : ni NaN, ni valeur hors de [0, 1].
+
+    Une probabilité NaN n'est ni inférieure ni supérieure au seuil : un défaut NaN ne serait
+    jamais compté en FN et le coût, donc le seuil choisi, serait faux sans alerte.
+    """
+    scores = np.asarray(proba, dtype=np.float64)
+    if np.isnan(scores).any():
+        raise ValueError(f"{int(np.isnan(scores).sum())} probabilité(s) manquante(s) (NaN)")
+    if ((scores < 0) | (scores > 1)).any():
+        raise ValueError(
+            f"Valeurs de probabilité hors de [0, 1] : min = {scores.min()}, max = {scores.max()}"
+        )
+    return scores
+
+
+def _require_both_classes(labels: npt.NDArray[np.generic]) -> None:
+    """Refuse un jeu qui ne contient qu'une seule classe (que des défauts ou aucun défaut).
+
+    AUC et log loss y sont indéfinies, et le seuil « optimal » y est dégénéré (0 ou 1).
+    """
+    present = np.unique(labels)
+    if len(present) < 2:
+        raise ValueError(
+            f"Le jeu ne contient qu'une seule classe ({present.tolist()}) : "
+            "les deux classes (défaut et non-défaut) sont nécessaires"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Coût métier et seuil
 # ---------------------------------------------------------------------------
 def business_cost(
@@ -77,9 +109,12 @@ def cost_curve(
     cost_fn: float = COST_FN,
     cost_fp: float = COST_FP,
 ) -> pd.DataFrame:
-    """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn)."""
+    """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn).
+
+    Lève ValueError si une probabilité est NaN ou hors de [0, 1].
+    """
     labels = np.asarray(y_true)
-    scores = np.asarray(proba, dtype=float)
+    scores = _validated_probabilities(proba)
     pos, neg = scores[labels == 1], scores[labels == 0]
     # Pour un seuil t : FN = positifs avec p < t ; FP = négatifs avec p >= t
     fn = np.searchsorted(np.sort(pos), thresholds, side="left")
@@ -93,7 +128,12 @@ def cost_curve(
 def best_threshold(
     y_true: Vector, proba: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP
 ) -> tuple[float, float]:
-    """Seuil qui minimise le coût métier, et le coût moyen correspondant."""
+    """Seuil qui minimise le coût métier, et le coût moyen correspondant.
+
+    Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
+    invalide (NaN ou hors de [0, 1]).
+    """
+    _require_both_classes(np.asarray(y_true))
     curve = cost_curve(y_true, proba, cost_fn=cost_fn, cost_fp=cost_fp)
     # Premier seuil de coût minimal (position, et non étiquette, pour un typage exact)
     best = curve.iloc[int(np.argmin(curve["cost_total"].to_numpy()))]
@@ -119,9 +159,13 @@ def evaluate(
     - qualité des probabilités : brier, log_loss ;
     - décision au seuil : accuracy, precision, recall, f1, matrice de confusion ;
     - coût métier total et moyen.
+
+    Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
+    invalide (NaN ou hors de [0, 1]).
     """
     labels = np.asarray(y_true)
-    scores = np.asarray(proba, dtype=float)
+    _require_both_classes(labels)
+    scores = _validated_probabilities(proba)
     y_pred = (scores >= threshold).astype(int)
     metrics: dict[str, float | int] = {
         "roc_auc": float(roc_auc_score(labels, scores)),
@@ -130,8 +174,8 @@ def evaluate(
         "log_loss": float(log_loss(labels, np.clip(scores, 1e-15, 1 - 1e-15))),
         "accuracy": float(accuracy_score(labels, y_pred)),
         "precision": float(precision_score(labels, y_pred, zero_division=0)),
-        "recall": float(recall_score(labels, y_pred)),
-        "f1": float(f1_score(labels, y_pred)),
+        "recall": float(recall_score(labels, y_pred, zero_division=0)),
+        "f1": float(f1_score(labels, y_pred, zero_division=0)),
         "threshold": float(threshold),
     }
     metrics.update(business_cost(labels, y_pred, cost_fn, cost_fp))
@@ -302,5 +346,13 @@ def cross_validate_oof(
         )
         if isinstance(fitted[-1], lgb.LGBMClassifier):
             result.best_iterations.append(int(fitted[-1].best_iteration_))
+    # Des plis qui ne couvrent pas toutes les demandes laisseraient des NaN : le seuil choisi
+    # ensuite sur ces prédictions serait faux sans alerte
+    missing = int(np.isnan(result.oof).sum())
+    if missing:
+        raise ValueError(
+            f"{missing} demande(s) sans prédiction out-of-fold : les plis de validation "
+            "doivent couvrir toutes les lignes"
+        )
     result.fit_seconds = time.perf_counter() - start
     return result
