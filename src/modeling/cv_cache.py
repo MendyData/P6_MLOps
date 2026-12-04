@@ -9,7 +9,8 @@ Clé du cache (empreinte SHA-256 de l'ensemble) :
 - les données X et y, et les plis ;
 - les options de la validation (rééchantillonnage, échantillon de l'AUC d'entraînement) ;
 - la graine RANDOM_STATE (arrêt anticipé, sous-échantillonnage, AUC d'entraînement) ;
-- le code source de src/modeling/train.py ;
+- le code de src/modeling/train.py, hors présentation (src/fingerprint.py : commentaires,
+  docstrings, mise en forme et annotations de type n'invalident pas le cache) ;
 - les versions de Python, scikit-learn, LightGBM, numpy et pandas.
 
 Toute modification de l'un de ces éléments produit une nouvelle clé : un résultat périmé ne
@@ -20,7 +21,6 @@ leur relecture désérialise des objets Python (pickle).
 """
 
 import hashlib
-import inspect
 import logging
 import os
 import pickle
@@ -38,6 +38,7 @@ from sklearn.base import clone
 from sklearn.pipeline import Pipeline
 
 from src.config import CV_CACHE_DIR, RANDOM_STATE
+from src.fingerprint import CodeFingerprint
 from src.modeling import train
 from src.modeling.train import CVResult, cross_validate_oof
 
@@ -100,7 +101,7 @@ class CrossValidationCache:
             joblib.hash(y),
             joblib.hash(folds),
             repr((resample, train_auc_sample, RANDOM_STATE)),
-            hashlib.sha256(inspect.getsource(train).encode("utf-8")).hexdigest(),
+            CodeFingerprint.of_module(train),
             repr(
                 (
                     platform.python_version(),
