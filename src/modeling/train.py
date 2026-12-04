@@ -37,6 +37,12 @@ from src.config import COST_FN, COST_FP, RANDOM_STATE
 
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)
+# Lecture seule : valeur par défaut partagée par tous les appels de cost_curve
+THRESHOLDS.setflags(write=False)
+
+# Taille de l'échantillon du pli d'entraînement pour l'AUC d'entraînement (coût de calcul),
+# partagée avec le cache de validation croisée (src/modeling/cv_cache.py)
+DEFAULT_TRAIN_AUC_SAMPLE = 50_000
 
 # Colonnes interdites comme variables : la cible (fuite directe) et l'identifiant client
 FORBIDDEN_FEATURES = ("TARGET", "SK_ID_CURR")
@@ -45,6 +51,38 @@ FORBIDDEN_FEATURES = ("TARGET", "SK_ID_CURR")
 Vector = npt.ArrayLike
 # Plis de validation croisée : couples (indices d'entraînement, indices de validation)
 Folds = Iterable[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]
+
+
+# ---------------------------------------------------------------------------
+# Contrôle des entrées
+# ---------------------------------------------------------------------------
+def _validated_probabilities(proba: Vector) -> npt.NDArray[np.float64]:
+    """Probabilités sous forme de tableau, après contrôle : ni NaN, ni valeur hors de [0, 1].
+
+    Une probabilité NaN n'est ni inférieure ni supérieure au seuil : un défaut NaN ne serait
+    jamais compté en FN et le coût, donc le seuil choisi, serait faux sans alerte.
+    """
+    scores = np.asarray(proba, dtype=np.float64)
+    if np.isnan(scores).any():
+        raise ValueError(f"{int(np.isnan(scores).sum())} probabilité(s) manquante(s) (NaN)")
+    if ((scores < 0) | (scores > 1)).any():
+        raise ValueError(
+            f"Valeurs de probabilité hors de [0, 1] : min = {scores.min()}, max = {scores.max()}"
+        )
+    return scores
+
+
+def _require_both_classes(labels: npt.NDArray[np.generic]) -> None:
+    """Refuse un jeu qui ne contient qu'une seule classe (que des défauts ou aucun défaut).
+
+    AUC et log loss y sont indéfinies, et le seuil « optimal » y est dégénéré (0 ou 1).
+    """
+    present = np.unique(labels)
+    if len(present) < 2:
+        raise ValueError(
+            f"Le jeu ne contient qu'une seule classe ({present.tolist()}) : "
+            "les deux classes (défaut et non-défaut) sont nécessaires"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -77,9 +115,12 @@ def cost_curve(
     cost_fn: float = COST_FN,
     cost_fp: float = COST_FP,
 ) -> pd.DataFrame:
-    """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn)."""
+    """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn).
+
+    Lève ValueError si une probabilité est NaN ou hors de [0, 1].
+    """
     labels = np.asarray(y_true)
-    scores = np.asarray(proba, dtype=float)
+    scores = _validated_probabilities(proba)
     pos, neg = scores[labels == 1], scores[labels == 0]
     # Pour un seuil t : FN = positifs avec p < t ; FP = négatifs avec p >= t
     fn = np.searchsorted(np.sort(pos), thresholds, side="left")
@@ -93,7 +134,12 @@ def cost_curve(
 def best_threshold(
     y_true: Vector, proba: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP
 ) -> tuple[float, float]:
-    """Seuil qui minimise le coût métier, et le coût moyen correspondant."""
+    """Seuil qui minimise le coût métier, et le coût moyen correspondant.
+
+    Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
+    invalide (NaN ou hors de [0, 1]).
+    """
+    _require_both_classes(np.asarray(y_true))
     curve = cost_curve(y_true, proba, cost_fn=cost_fn, cost_fp=cost_fp)
     # Premier seuil de coût minimal (position, et non étiquette, pour un typage exact)
     best = curve.iloc[int(np.argmin(curve["cost_total"].to_numpy()))]
@@ -119,9 +165,13 @@ def evaluate(
     - qualité des probabilités : brier, log_loss ;
     - décision au seuil : accuracy, precision, recall, f1, matrice de confusion ;
     - coût métier total et moyen.
+
+    Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
+    invalide (NaN ou hors de [0, 1]).
     """
     labels = np.asarray(y_true)
-    scores = np.asarray(proba, dtype=float)
+    _require_both_classes(labels)
+    scores = _validated_probabilities(proba)
     y_pred = (scores >= threshold).astype(int)
     metrics: dict[str, float | int] = {
         "roc_auc": float(roc_auc_score(labels, scores)),
@@ -130,8 +180,8 @@ def evaluate(
         "log_loss": float(log_loss(labels, np.clip(scores, 1e-15, 1 - 1e-15))),
         "accuracy": float(accuracy_score(labels, y_pred)),
         "precision": float(precision_score(labels, y_pred, zero_division=0)),
-        "recall": float(recall_score(labels, y_pred)),
-        "f1": float(f1_score(labels, y_pred)),
+        "recall": float(recall_score(labels, y_pred, zero_division=0)),
+        "f1": float(f1_score(labels, y_pred, zero_division=0)),
         "threshold": float(threshold),
     }
     metrics.update(business_cost(labels, y_pred, cost_fn, cost_fp))
@@ -277,7 +327,7 @@ def cross_validate_oof(
     y: pd.Series,
     folds: Folds,
     resample: bool = False,
-    train_auc_sample: int = 50_000,
+    train_auc_sample: int = DEFAULT_TRAIN_AUC_SAMPLE,
 ) -> CVResult:
     """Validation croisée : un pipeline neuf par pli, prédictions out-of-fold.
 
@@ -296,11 +346,23 @@ def cross_validate_oof(
         result.oof[valid_idx] = fitted.predict_proba(X.iloc[valid_idx])[:, 1]
         result.fold_auc.append(float(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx])))
 
-        sample = X_tr.sample(min(train_auc_sample, len(X_tr)), random_state=RANDOM_STATE)
+        # Échantillon tiré par position (et non par étiquette d'index, ambiguë si l'index est
+        # dupliqué) ; même générateur et même graine que DataFrame.sample, donc même tirage
+        positions = np.random.RandomState(RANDOM_STATE).choice(
+            len(X_tr), size=min(train_auc_sample, len(X_tr)), replace=False
+        )
         result.fold_train_auc.append(
-            float(roc_auc_score(y_tr.loc[sample.index], fitted.predict_proba(sample)[:, 1]))
+            float(roc_auc_score(y_tr.iloc[positions], fitted.predict_proba(X_tr.iloc[positions])[:, 1]))
         )
         if isinstance(fitted[-1], lgb.LGBMClassifier):
             result.best_iterations.append(int(fitted[-1].best_iteration_))
+    # Des plis qui ne couvrent pas toutes les demandes laisseraient des NaN : le seuil choisi
+    # ensuite sur ces prédictions serait faux sans alerte
+    missing = int(np.isnan(result.oof).sum())
+    if missing:
+        raise ValueError(
+            f"{missing} demande(s) sans prédiction out-of-fold : les plis de validation "
+            "doivent couvrir toutes les lignes"
+        )
     result.fit_seconds = time.perf_counter() - start
     return result

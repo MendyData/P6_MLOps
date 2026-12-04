@@ -45,9 +45,8 @@ from src.cache_io import AtomicFile
 from src.config import CV_CACHE_DIR, RANDOM_STATE
 from src.fingerprint import CodeFingerprint
 from src.modeling import train
-from src.modeling.train import CVResult, Folds, cross_validate_oof
+from src.modeling.train import DEFAULT_TRAIN_AUC_SAMPLE, CVResult, Folds, cross_validate_oof
 
-DEFAULT_TRAIN_AUC_SAMPLE = 50_000  # même valeur par défaut que cross_validate_oof
 # Erreurs de relecture d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions.
 # Toutes conduisent à un recalcul, jamais à un échec du notebook.
 UNREADABLE_CACHE_ERRORS = (

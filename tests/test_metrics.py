@@ -5,12 +5,13 @@ qualité de modèle n'est imposé ici.
 """
 
 import inspect
+import warnings
 
 import numpy as np
 import pytest
 
 from src.config import COST_FN, COST_FP
-from src.modeling.train import best_threshold, business_cost, evaluate, trivial_policy_cost
+from src.modeling.train import best_threshold, business_cost, cost_curve, evaluate, trivial_policy_cost
 
 # 6 demandes : 2 en défaut (TARGET = 1), 4 sans difficulté
 Y_TRUE = np.array([1, 1, 0, 0, 0, 0])
@@ -32,6 +33,13 @@ def test_evaluate_matrice_de_confusion_et_cout() -> None:
     assert (metrics["tp"], metrics["fn"], metrics["fp"], metrics["tn"]) == (1, 1, 1, 3)
     assert metrics["cost_total"] == 11.0
     assert metrics["cost_mean"] == pytest.approx(11 / 6)
+
+
+def test_evaluate_couts_non_par_defaut() -> None:
+    """Coûts FN = 5 et FP = 2 transmis : coût = 5 x FN + 2 x FP exactement (1 FN, 1 FP -> 7)."""
+    metrics = evaluate(Y_TRUE, PROBA, THRESHOLD, cost_fn=5, cost_fp=2)
+    assert metrics["cost_total"] == 5 * metrics["fn"] + 2 * metrics["fp"] == 7.0
+    assert metrics["cost_mean"] == pytest.approx(7 / 6)
 
 
 def test_evaluate_metriques_de_decision() -> None:
@@ -76,3 +84,55 @@ def test_politique_triviale_avec_les_couts_du_projet() -> None:
     """Taux de défaut 8 % : tout accepter coûte 0,8, tout refuser 0,92 -> référence 0,8."""
     y_true = np.array([1] * 8 + [0] * 92)
     assert trivial_policy_cost(y_true) == pytest.approx(0.8)
+
+
+# Probabilités invalides : NaN (prédiction manquante) ou valeur hors de [0, 1]
+INVALID_PROBA = [
+    pytest.param(np.array([np.nan, 0.3, 0.6, 0.2]), id="nan"),
+    pytest.param(np.array([1.2, 0.3, 0.6, 0.2]), id="superieure_a_1"),
+    pytest.param(np.array([0.9, -0.1, 0.6, 0.2]), id="negative"),
+]
+Y_INVALID = np.array([1, 1, 0, 0])
+
+
+@pytest.mark.parametrize("proba", INVALID_PROBA)
+def test_cost_curve_refuse_les_probabilites_invalides(proba: np.ndarray) -> None:
+    """Un positif NaN ne serait jamais compté en FN : le coût serait faux sans alerte."""
+    with pytest.raises(ValueError, match="probabilit"):
+        cost_curve(Y_INVALID, proba)
+
+
+@pytest.mark.parametrize("proba", INVALID_PROBA)
+def test_best_threshold_refuse_les_probabilites_invalides(proba: np.ndarray) -> None:
+    """Le seuil choisi sur des probabilités invalides serait faux : erreur explicite."""
+    with pytest.raises(ValueError, match="probabilit"):
+        best_threshold(Y_INVALID, proba)
+
+
+@pytest.mark.parametrize("proba", INVALID_PROBA)
+def test_evaluate_refuse_les_probabilites_invalides(proba: np.ndarray) -> None:
+    """Métriques calculées sur des probabilités invalides : erreur explicite."""
+    with pytest.raises(ValueError, match="probabilit"):
+        evaluate(Y_INVALID, proba, THRESHOLD)
+
+
+@pytest.mark.parametrize("label", [0, 1])
+def test_evaluate_refuse_une_seule_classe(label: int) -> None:
+    """Jeu sans défaut (ou sans non-défaut) : AUC et log loss indéfinies, erreur lisible."""
+    with pytest.raises(ValueError, match="une seule classe"):
+        evaluate(np.full(4, label), np.array([0.9, 0.3, 0.6, 0.2]), THRESHOLD)
+
+
+@pytest.mark.parametrize("label", [0, 1])
+def test_best_threshold_refuse_une_seule_classe(label: int) -> None:
+    """Sans les deux classes, le seuil optimal est dégénéré (0 ou 1) : erreur lisible."""
+    with pytest.raises(ValueError, match="une seule classe"):
+        best_threshold(np.full(4, label), np.array([0.9, 0.3, 0.6, 0.2]))
+
+
+def test_evaluate_sans_prediction_positive_ne_previent_pas() -> None:
+    """Aucune demande prédite 1 : précision, rappel et F1 valent 0, sans avertissement sklearn."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        metrics = evaluate(Y_TRUE, PROBA, threshold=0.95)
+    assert (metrics["precision"], metrics["recall"], metrics["f1"]) == (0.0, 0.0, 0.0)
