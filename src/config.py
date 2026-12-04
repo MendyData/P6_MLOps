@@ -7,9 +7,10 @@ Importer ce module depuis n'importe où (notebook, script) donne les mêmes chem
 
 import json
 import os
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 # --- Chemins --------------------------------------------------------------
 # Racine du projet = dossier parent de src/, quel que soit le dossier courant.
@@ -30,7 +31,29 @@ COMPETITION = "home-credit-default-risk"
 COMPETITION_DIR = RAW_DATA_DIR / COMPETITION
 
 # --- Variables d'environnement (.env à la racine, non versionné) ----------
-load_dotenv(PROJ_ROOT / ".env")
+# URI PostgreSQL du serveur MLflow, mot de passe compris : nom lu par « mlflow server ».
+BACKEND_URI_VARIABLE = "MLFLOW_BACKEND_STORE_URI"
+# Variables réservées au serveur MLflow : jamais chargées dans l'environnement des notebooks,
+# pour qu'aucune sortie de notebook ni aucun sous-processus ne puisse divulguer le secret.
+SERVER_ONLY_VARIABLES = frozenset({BACKEND_URI_VARIABLE})
+ENV_FILE = PROJ_ROOT / ".env"
+
+
+def load_project_env(env_file: Path, environ: MutableMapping[str, str]) -> None:
+    """Charge le fichier .env dans ``environ``, sauf les variables réservées au serveur.
+
+    Une variable déjà définie n'est pas écrasée (comportement par défaut de python-dotenv) ;
+    un fichier absent, cas de l'intégration continue, n'est pas une erreur.
+    """
+    if not env_file.exists():
+        return
+    for name, value in dotenv_values(env_file).items():
+        if name in SERVER_ONLY_VARIABLES or value is None:
+            continue
+        environ.setdefault(name, value)
+
+
+load_project_env(ENV_FILE, os.environ)
 
 # --- Modélisation ---------------------------------------------------------
 RANDOM_STATE = 42  # graine unique : séparation holdout, plis, modèles
@@ -45,11 +68,25 @@ COST_FP = float(os.getenv("COST_FP", "1"))  # bon client refusé (marge perdue)
 AUC_SUSPICION_THRESHOLD = 0.82
 
 # --- MLflow ---------------------------------------------------------------
-# Backend SQLite : backend par défaut de MLflow 3.x, il porte le Model Registry et les alias sans
-# serveur. Le stockage en fichiers est en mode maintenance et refusé par défaut pour le registre.
-# Les artefacts (modèles, graphiques) sont stockés dans mlruns/ à la racine du projet.
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", f"sqlite:///{(PROJ_ROOT / 'mlflow.db').as_posix()}")
-MLFLOW_ARTIFACT_ROOT = (PROJ_ROOT / "mlruns").as_uri()
+# Les notebooks parlent au serveur de suivi MLflow en HTTP (scripts/start_mlflow_server.ps1).
+# Le serveur seul se connecte à PostgreSQL : son URI n'est pas chargée dans les notebooks
+# (SERVER_ONLY_VARIABLES). Les artefacts (modèles, graphiques) passent par le serveur, qui les
+# range dans mlartifacts/ à la racine du projet.
+DEFAULT_MLFLOW_TRACKING_URI = "http://127.0.0.1:5000"
+MLFLOW_ARTIFACTS_DIR = PROJ_ROOT / "mlartifacts"
+
+
+def resolve_tracking_uri(environ: Mapping[str, str]) -> str:
+    """Renvoie l'URI du serveur de suivi MLflow.
+
+    ``MLFLOW_TRACKING_URI`` (environnement ou .env) l'emporte, par exemple en intégration
+    continue ; une valeur vide ou absente donne le serveur local par défaut.
+    """
+    configured = environ.get("MLFLOW_TRACKING_URI", "").strip()
+    return configured or DEFAULT_MLFLOW_TRACKING_URI
+
+
+MLFLOW_TRACKING_URI = resolve_tracking_uri(os.environ)
 MLFLOW_EXPERIMENT = "home-credit-scoring"
 REGISTERED_MODEL_NAME = "home-credit-scoring"
 
@@ -69,6 +106,6 @@ def setup_kaggle_auth() -> None:
 
     kaggle_json = Path.home() / ".kaggle" / "kaggle.json"
     if kaggle_json.exists():
-        key = json.loads(kaggle_json.read_text()).get("key", "")
+        key = json.loads(kaggle_json.read_text(encoding="utf-8")).get("key", "")
         if key.startswith("KGAT_"):
             os.environ["KAGGLE_API_TOKEN"] = key
