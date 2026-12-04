@@ -112,9 +112,15 @@ jobs:
           uv run python -m src.notebook_privacy --check notebooks/*.ipynb reports/**/*.ipynb
 
       - name: Tests (unitaires, métier, MLflow, SHAP, intégration PostgreSQL) et couverture
-        # -rs : motif de chaque test ignoré ; le test PostgreSQL ne doit pas l'être ici
-        # (le shell bash de GitHub Actions utilise pipefail : un échec de pytest fait échouer l'étape)
-        run: uv run pytest -q -rs --cov --cov-report=term --cov-report=xml | tee pytest.log
+        # -rs : motif de chaque test ignoré ; le test PostgreSQL ne doit pas l'être ici.
+        # Sans clé shell, GitHub Actions lance « bash -e {0} », sans pipefail : le code de sortie
+        # d'un pipeline est alors celui de tee (0), et un échec de pytest ou du seuil de couverture
+        # passerait inaperçu. « shell: bash » fait lancer « bash --noprofile --norc -eo pipefail {0} »
+        # et « set -o pipefail » le garantit même si la clé shell venait à disparaître.
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run pytest -q -rs --cov --cov-report=term --cov-report=xml | tee pytest.log
 
       - name: Le test d'intégration PostgreSQL a bien été exécuté (non ignoré)
         run: |

@@ -65,14 +65,21 @@ jobs:
       - name: Vérification de l'archive (contenu, confidentialité, empreinte)
         env:
           ARCHIVE: ${{ steps.build.outputs.archive }}
+        # pipefail explicite (clé shell et set -o) : un pipeline ne doit jamais masquer l'échec
+        # d'une de ses commandes derrière le code de sortie de la dernière.
+        shell: bash
         run: |
+          set -o pipefail
           sha256sum --check "$ARCHIVE.sha256"
           mkdir verification && unzip -q "$ARCHIVE" -d verification
           for required in pyproject.toml uv.lock src/modeling/predict.py src/modeling/registry.py; do
             test -f "verification/$required" || { echo "::error::$required absent de l'archive"; exit 1; }
           done
-          # Aucun secret ni donnée : pas de .env, pas de données, pas d'artefacts MLflow
-          if unzip -Z1 "$ARCHIVE" | grep -E '(^|/)\.env$|^data/|^mlartifacts/|\.parquet$|\.csv$'; then
+          # Aucun secret ni donnée : pas de .env, pas de données, pas d'artefacts MLflow.
+          # La liste est produite hors de la condition : dans un « if », ni -e ni pipefail ne
+          # font échouer l'étape, et un échec de unzip y serait lu comme « aucun fichier interdit ».
+          contenu="$(unzip -Z1 "$ARCHIVE")"
+          if grep -E '(^|/)\.env$|^data/|^mlartifacts/|\.parquet$|\.csv$' <<< "$contenu"; then
             echo "::error::Fichier interdit dans l'archive"
             exit 1
           fi
@@ -109,6 +116,9 @@ jobs:
     # Environnement protégé : la publication attend l'approbation manuelle configurée dans
     # Settings > Environments > release (réviseur requis).
     environment: release
+    # Seul job en écriture : « gh release create » crée la release et téléverse l'archive et
+    # son empreinte, ce qui exige contents: write. Les autres jobs restent en lecture seule
+    # (permissions par défaut du workflow).
     permissions:
       contents: write
     steps:
