@@ -35,12 +35,31 @@ def metrics(
     version: str = "2",
     auc: float = 0.78,
     cost: float = 0.48,
+    oof_cost: float = 0.485,
+    baseline: float = 0.807,
     data_version: str = "abc",
+    serving_checked: bool = True,
 ) -> VersionMetrics:
-    """Construit des métriques de version pour les tests de la garde."""
+    """Construit des métriques de version plausibles pour les tests de la garde."""
     return VersionMetrics(
-        version=version, holdout_roc_auc=auc, holdout_cost_mean=cost, data_version=data_version
+        version=version,
+        holdout_roc_auc=auc,
+        holdout_cost_mean=cost,
+        oof_cost_mean=oof_cost,
+        baseline_cost_mean=baseline,
+        data_version=data_version,
+        serving_checked=serving_checked,
     )
+
+
+# Tags d'une version valide, tels que les pose le notebook 04
+VALID_TAGS = {
+    "holdout_roc_auc": "0.79",
+    "holdout_cost_mean": "0.48",
+    "oof_cost_mean": "0.485",
+    "baseline_cost_mean": "0.807",
+    "data_version": "abc",
+}
 
 
 # --- Garde de promotion (sans MLflow) ---------------------------------------
@@ -55,16 +74,38 @@ def test_guard_refuses_suspicious_auc():
     assert len(refusals) == 1 and "0.82" in refusals[0]
 
 
-def test_guard_refuses_cost_regression_against_champion():
-    champion = metrics(version="1", cost=0.47)
-    refusals = PromotionGuard().refusals(metrics(cost=0.48), champion=champion)
-    assert len(refusals) == 1 and "coût" in refusals[0]
+def test_guard_refuses_oof_cost_regression_against_champion():
+    # La comparaison entre versions porte sur le coût OOF, pas sur le jeu d'évaluation
+    champion = metrics(version="1", oof_cost=0.47)
+    refusals = PromotionGuard().refusals(metrics(oof_cost=0.48), champion=champion)
+    assert len(refusals) == 1 and "OOF" in refusals[0]
 
 
-def test_guard_accepts_equal_or_lower_cost_than_champion():
-    champion = metrics(version="1", cost=0.48)
-    assert PromotionGuard().refusals(metrics(cost=0.48), champion=champion) == []
-    assert PromotionGuard().refusals(metrics(cost=0.40), champion=champion) == []
+def test_guard_ignores_holdout_cost_when_comparing_versions():
+    # Un coût holdout plus élevé que celui du champion ne bloque pas : le holdout ne sélectionne pas
+    champion = metrics(version="1", cost=0.46, oof_cost=0.49)
+    assert PromotionGuard().refusals(metrics(cost=0.48, oof_cost=0.485), champion=champion) == []
+
+
+def test_guard_accepts_equal_or_lower_oof_cost_than_champion():
+    champion = metrics(version="1", oof_cost=0.485)
+    assert PromotionGuard().refusals(metrics(oof_cost=0.485), champion=champion) == []
+    assert PromotionGuard().refusals(metrics(oof_cost=0.47, cost=0.47), champion=champion) == []
+
+
+def test_guard_refuses_unchecked_serving():
+    refusals = PromotionGuard().refusals(metrics(serving_checked=False), champion=None)
+    assert len(refusals) == 1 and "serving" in refusals[0]
+
+
+def test_guard_refuses_model_no_better_than_trivial_policy():
+    refusals = PromotionGuard().refusals(metrics(cost=0.81, oof_cost=0.81, baseline=0.807), champion=None)
+    assert len(refusals) == 1 and "triviale" in refusals[0]
+
+
+def test_guard_refuses_large_oof_holdout_gap():
+    refusals = PromotionGuard().refusals(metrics(cost=0.40, oof_cost=0.48), champion=None)
+    assert len(refusals) == 1 and "écart" in refusals[0]
 
 
 def test_guard_refuses_comparison_on_different_data():
@@ -121,9 +162,9 @@ def test_champion_metrics_is_none_without_champion(registry):
 
 def test_promote_moves_candidate_to_champion(registry):
     manager, run_id, model_uri, client = registry
-    tags = {"holdout_roc_auc": "0.79", "holdout_cost_mean": "0.48", "data_version": "abc"}
-    version, _ = manager.register_run_model(run_id, model_uri, tags=tags)
+    version, _ = manager.register_run_model(run_id, model_uri, tags=VALID_TAGS)
     manager.mark_candidate(version.version)
+    manager.mark_serving_checked(version.version)
     assert client.get_model_version_by_alias(MODEL_NAME, CANDIDATE_ALIAS).version == version.version
 
     assert manager.promote(version.version) is None  # pas de champion précédent
@@ -143,8 +184,7 @@ def _registered(manager, run_id, model_uri, tags):
 
 def test_promote_refuses_version_without_candidate_alias(registry):
     manager, run_id, model_uri, client = registry
-    tags = {"holdout_roc_auc": "0.79", "holdout_cost_mean": "0.48", "data_version": "abc"}
-    version = _registered(manager, run_id, model_uri, tags)
+    version = _registered(manager, run_id, model_uri, VALID_TAGS)
     with pytest.raises(PromotionRefusedError, match="candidate"):
         manager.promote(version)
     assert CHAMPION_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
@@ -152,9 +192,10 @@ def test_promote_refuses_version_without_candidate_alias(registry):
 
 def test_promote_refuses_suspicious_auc_and_keeps_no_champion(registry):
     manager, run_id, model_uri, client = registry
-    tags = {"holdout_roc_auc": "0.90", "holdout_cost_mean": "0.30", "data_version": "abc"}
+    tags = {**VALID_TAGS, "holdout_roc_auc": "0.90"}
     version = _registered(manager, run_id, model_uri, tags)
     manager.mark_candidate(version)
+    manager.mark_serving_checked(version)
     with pytest.raises(PromotionRefusedError, match="0.82"):
         manager.promote(version)
     model = client.get_registered_model(MODEL_NAME)
@@ -188,7 +229,7 @@ def test_manager_refuses_client_on_another_registry(tmp_path: Path, registry):
 
 def test_non_finite_metrics_are_rejected(registry):
     manager, run_id, model_uri, _ = registry
-    tags = {"holdout_roc_auc": "nan", "holdout_cost_mean": "0.48", "data_version": "abc"}
+    tags = {**VALID_TAGS, "holdout_roc_auc": "nan"}
     version = _registered(manager, run_id, model_uri, tags)
     manager.mark_candidate(version)
     with pytest.raises(ValueError, match="non finie"):
@@ -199,3 +240,12 @@ def test_manager_refuses_model_name_that_breaks_filters(registry):
     _, _, _, client = registry
     with pytest.raises(ValueError, match="nom de modèle"):
         ModelRegistryManager(client, "modele'; drop")
+
+
+def test_promote_refuses_candidate_without_serving_check(registry):
+    manager, run_id, model_uri, client = registry
+    version = _registered(manager, run_id, model_uri, VALID_TAGS)
+    manager.mark_candidate(version)
+    with pytest.raises(PromotionRefusedError, match="serving"):
+        manager.promote(version)
+    assert CHAMPION_ALIAS not in client.get_registered_model(MODEL_NAME).aliases

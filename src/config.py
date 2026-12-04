@@ -68,6 +68,10 @@ COST_FP = float(os.getenv("COST_FP", "1"))  # bon client refusé (marge perdue)
 
 # ROC-AUC du premier du challenge Kaggle : au-delà, suspecter une fuite ou un surapprentissage
 AUC_SUSPICION_THRESHOLD = 0.82
+# Écart toléré entre coût moyen OOF et coût moyen du jeu d'évaluation (environ 10 % du coût
+# observé, 0,48) : au-delà, instabilité ou fuite à expliquer avant toute promotion.
+# Hypothèse à calibrer sur la dispersion du coût entre les plis de validation croisée.
+MAX_OOF_HOLDOUT_COST_GAP = 0.05
 
 # --- MLflow ---------------------------------------------------------------
 # Les notebooks parlent au serveur de suivi MLflow en HTTP (scripts/start_mlflow_server.ps1).

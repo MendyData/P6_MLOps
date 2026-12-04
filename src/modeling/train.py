@@ -73,6 +73,16 @@ def best_threshold(y_true, proba, cost_fn: float = COST_FN, cost_fp: float = COS
     return float(best["threshold"]), float(best["cost_mean"])
 
 
+def trivial_policy_cost(y_true, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> float:
+    """Coût moyen de la meilleure politique sans modèle : tout accepter ou tout refuser.
+
+    Tout accepter coûte cost_fn par demande en défaut ; tout refuser, cost_fp par bonne
+    demande. Un modèle utile doit faire mieux que le moins coûteux des deux.
+    """
+    default_rate = float(np.mean(y_true))
+    return min(cost_fn * default_rate, cost_fp * (1 - default_rate))
+
+
 def evaluate(y_true, proba, threshold: float, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> dict:
     """Toutes les métriques du projet pour des probabilités et un seuil donnés.
 

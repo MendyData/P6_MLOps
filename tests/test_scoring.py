@@ -10,7 +10,13 @@ from sklearn.dummy import DummyClassifier
 from sklearn.pipeline import Pipeline
 
 from src.modeling.predict import CreditScoringModel
-from src.modeling.train import best_threshold, business_cost, cost_curve, make_preprocessor
+from src.modeling.train import (
+    best_threshold,
+    business_cost,
+    cost_curve,
+    make_preprocessor,
+    trivial_policy_cost,
+)
 
 
 def test_business_cost_counts_fn_and_fp():
@@ -78,3 +84,11 @@ def test_model_treats_none_as_missing(scoring_model):
     encoded_nan = model.pipeline[:-1].transform(row_nan.astype(model.feature_dtypes))
     encoded_none = model.pipeline[:-1].transform(row_none.astype(model.feature_dtypes))
     pd.testing.assert_frame_equal(encoded_none, encoded_nan)
+
+
+def test_trivial_policy_cost_is_cheapest_of_accept_all_and_refuse_all():
+    # 8 % de défauts, FN = 10, FP = 1 : tout accepter coûte 0,8, tout refuser 0,92
+    y = np.array([1] * 8 + [0] * 92)
+    assert trivial_policy_cost(y, cost_fn=10, cost_fp=1) == pytest.approx(0.8)
+    # Défauts majoritaires : tout refuser devient la politique la moins coûteuse
+    assert trivial_policy_cost(np.array([1] * 60 + [0] * 40), cost_fn=10, cost_fp=1) == pytest.approx(0.4)

@@ -3,7 +3,9 @@
 Cycle de vie d'une version (MLflow 3.x : alias, les stages sont dépréciés depuis 2.9) :
 1. enregistrement du modèle du run final ; relancer l'étape réutilise la version existante ;
 2. alias ``candidate`` : version servie pour les contrôles du serving ;
-3. alias ``champion`` et tag ``validation = valide``, seulement si la garde de promotion
+3. tag ``serving_checked = true`` posé par le notebook 04 quand les contrôles du serving
+   sont passés ;
+4. alias ``champion`` et tag ``validation = valide``, seulement si la garde de promotion
    l'autorise ; l'alias ``candidate`` est alors retiré.
 
 Le gestionnaire s'appuie sur ``mlflow.register_model``, qui résout les URI des modèles
@@ -19,11 +21,14 @@ from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 from mlflow.entities.model_registry.model_version_status import ModelVersionStatus
 
-from src.config import AUC_SUSPICION_THRESHOLD
+from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
 
 CANDIDATE_ALIAS = "candidate"
 CHAMPION_ALIAS = "champion"
-REQUIRED_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "data_version")
+SERVING_CHECKED_TAG = "serving_checked"
+# Tags numériques posés à l'enregistrement de la version, lus par la garde de promotion
+METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baseline_cost_mean")
+REQUIRED_TAGS = (*METRIC_TAGS, "data_version")
 # Noms de modèles sans apostrophe ni espace : ils sont insérés dans les filtres de recherche MLflow
 MODEL_NAME_PATTERN = re.compile(r"[\w.\-]+")
 
@@ -34,12 +39,22 @@ class PromotionRefusedError(RuntimeError):
 
 @dataclass(frozen=True)
 class VersionMetrics:
-    """Mesures d'une version du registre, lues dans ses tags, utiles à la promotion."""
+    """Mesures d'une version du registre, lues dans ses tags, utiles à la promotion.
+
+    - ``oof_cost_mean`` : coût moyen sur les prédictions out-of-fold, l'estimation qui a servi
+      à choisir le modèle et le seuil ; c'est elle qui compare deux versions ;
+    - ``holdout_*`` : mesures sur le jeu d'évaluation, utilisées seulement comme contrôles ;
+    - ``baseline_cost_mean`` : coût de la meilleure politique triviale (tout accepter ou tout
+      refuser) sur le même jeu d'évaluation.
+    """
 
     version: str
     holdout_roc_auc: float
     holdout_cost_mean: float
+    oof_cost_mean: float
+    baseline_cost_mean: float
     data_version: str
+    serving_checked: bool
 
     @classmethod
     def from_model_version(cls, model_version: ModelVersion) -> "VersionMetrics":
@@ -51,19 +66,19 @@ class VersionMetrics:
                 f"Version {model_version.version} de {model_version.name} : tags manquants "
                 f"{missing}, impossible d'évaluer la promotion"
             )
-        auc = float(tags["holdout_roc_auc"])
-        cost = float(tags["holdout_cost_mean"])
+        values = {key: float(tags[key]) for key in METRIC_TAGS}
         # Une valeur NaN rendrait toutes les comparaisons de la garde fausses, donc la passerait
-        if not (math.isfinite(auc) and math.isfinite(cost)):
+        not_finite = {key: value for key, value in values.items() if not math.isfinite(value)}
+        if not_finite:
             raise ValueError(
                 f"Version {model_version.version} de {model_version.name} : mesure non finie "
-                f"(ROC-AUC {auc}, coût {cost}), impossible d'évaluer la promotion"
+                f"{not_finite}, impossible d'évaluer la promotion"
             )
         return cls(
             version=str(model_version.version),
-            holdout_roc_auc=auc,
-            holdout_cost_mean=cost,
             data_version=tags["data_version"],
+            serving_checked=tags.get(SERVING_CHECKED_TAG) == "true",
+            **values,
         )
 
 
@@ -72,21 +87,18 @@ class PromotionGuard:
     """Règles qu'une version candidate doit respecter pour devenir champion.
 
     La garde ne sélectionne pas de modèle : le modèle et son seuil ont été choisis sur les
-    prédictions out-of-fold. Elle bloque une promotion suspecte (AUC trop haute) ou une
-    régression du coût métier par rapport au champion en place. Limite : la comparaison
-    des coûts réutilise le même holdout à chaque nouvelle version, sans marge de bruit.
+    prédictions out-of-fold. Contrôles sur la version seule : AUC non suspecte, serving
+    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu. Face à un
+    champion construit sur les mêmes données, la comparaison porte sur le coût OOF : le jeu
+    d'évaluation n'oriente ainsi aucun choix entre versions et reste un contrôle.
     """
 
     auc_suspicion_threshold: float = AUC_SUSPICION_THRESHOLD
+    max_cost_gap: float = MAX_OOF_HOLDOUT_COST_GAP
 
     def refusals(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> list[str]:
         """Renvoie les motifs de refus ; une liste vide autorise la promotion."""
-        reasons: list[str] = []
-        if candidate.holdout_roc_auc > self.auc_suspicion_threshold:
-            reasons.append(
-                f"ROC-AUC holdout {candidate.holdout_roc_auc:.4f} > {self.auc_suspicion_threshold} : "
-                "rechercher une fuite de données avant toute promotion"
-            )
+        reasons = self._version_checks(candidate)
         # Pas de champion, ou version déjà champion : rien à comparer
         if champion is None or champion.version == candidate.version:
             return reasons
@@ -95,10 +107,33 @@ class PromotionGuard:
                 f"données différentes du champion (version {champion.version}) : coûts non "
                 "comparables, promotion à décider et à faire manuellement"
             )
-        elif candidate.holdout_cost_mean > champion.holdout_cost_mean:
+        elif candidate.oof_cost_mean > champion.oof_cost_mean:
             reasons.append(
-                f"coût moyen holdout {candidate.holdout_cost_mean:.4f} supérieur à celui du "
-                f"champion (version {champion.version}) : {champion.holdout_cost_mean:.4f}"
+                f"coût moyen OOF {candidate.oof_cost_mean:.4f} supérieur à celui du "
+                f"champion (version {champion.version}) : {champion.oof_cost_mean:.4f}"
+            )
+        return reasons
+
+    def _version_checks(self, candidate: VersionMetrics) -> list[str]:
+        """Contrôles qui ne dépendent que de la version candidate."""
+        reasons: list[str] = []
+        if candidate.holdout_roc_auc > self.auc_suspicion_threshold:
+            reasons.append(
+                f"ROC-AUC holdout {candidate.holdout_roc_auc:.4f} > {self.auc_suspicion_threshold} : "
+                "rechercher une fuite de données avant toute promotion"
+            )
+        if not candidate.serving_checked:
+            reasons.append(f"contrôles du serving non validés (tag {SERVING_CHECKED_TAG} absent)")
+        if candidate.holdout_cost_mean >= candidate.baseline_cost_mean:
+            reasons.append(
+                f"coût moyen {candidate.holdout_cost_mean:.4f} non inférieur à celui de la "
+                f"meilleure politique triviale ({candidate.baseline_cost_mean:.4f})"
+            )
+        gap = abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
+        if gap > self.max_cost_gap:
+            reasons.append(
+                f"écart de coût OOF / évaluation {gap:.4f} > {self.max_cost_gap} : instabilité "
+                "ou fuite à expliquer avant toute promotion"
             )
         return reasons
 
@@ -166,6 +201,10 @@ class ModelRegistryManager:
     def mark_candidate(self, version: str) -> None:
         """Désigne la version à contrôler par le serving, sans la promouvoir."""
         self.client.set_registered_model_alias(self.model_name, CANDIDATE_ALIAS, version)
+
+    def mark_serving_checked(self, version: str) -> None:
+        """Atteste que les contrôles du serving sont passés pour cette version."""
+        self.client.set_model_version_tag(self.model_name, str(version), SERVING_CHECKED_TAG, "true")
 
     def promote(
         self, version: str, guard: PromotionGuard = PromotionGuard()
