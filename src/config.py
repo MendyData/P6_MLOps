@@ -28,6 +28,7 @@ REPORTS_DIR = PROJ_ROOT / "reports"
 FIGURES_DIR = REPORTS_DIR / "figures"
 # Résultats des validations croisées déjà calculées (hors Git, effaçable sans risque)
 CV_CACHE_DIR = INTERIM_DATA_DIR / "cv_cache"
+SHAP_CACHE_DIR = INTERIM_DATA_DIR / "shap_cache"  # valeurs SHAP calculées (local, non versionné)
 
 # --- Données du projet ----------------------------------------------------
 COMPETITION = "home-credit-default-risk"
