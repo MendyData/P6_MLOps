@@ -6,7 +6,10 @@ Cycle de vie d'une version (MLflow 3.x : alias, les stages sont dépréciés dep
 3. tag ``serving_checked = true`` posé par le notebook 04 quand les contrôles du serving
    sont passés ;
 4. alias ``champion`` et tag ``validation = valide``, seulement si la garde de promotion
-   l'autorise ; l'alias ``candidate`` est alors retiré.
+   l'autorise ; l'alias ``candidate`` est alors retiré et le tag ``previous_champion``
+   conserve le numéro du champion remplacé, pour un retour arrière.
+
+Seule une version au statut ``READY`` peut devenir candidate ou champion.
 
 Le gestionnaire s'appuie sur ``mlflow.register_model``, qui résout les URI des modèles
 journalisés (``models:/m-...``) : le client doit donc viser le même registre que MLflow.
@@ -21,17 +24,24 @@ from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 
 from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
+from src.tracking import CODE_MODIFIED_TAG, NON_REPRODUCIBLE_CODE_STATES
 
 CANDIDATE_ALIAS = "candidate"
 CHAMPION_ALIAS = "champion"
 SERVING_CHECKED_TAG = "serving_checked"
-# Tag de provenance copié du run final : le modèle vient-il d'un code non commité ?
-CODE_MODIFIED_TAG = "code_non_commite"
+VALIDATION_TAG = "validation"
+# Numéro de la version champion remplacée par une promotion : cible d'un retour arrière
+PREVIOUS_CHAMPION_TAG = "previous_champion"
 # Tags numériques posés à l'enregistrement de la version, lus par la garde de promotion
 METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baseline_cost_mean")
-REQUIRED_TAGS = (*METRIC_TAGS, "data_version")
+# Coûts métier FN et FP du run : deux coûts OOF ne se comparent qu'à coûts identiques
+COST_TAGS = ("cost_fn", "cost_fp")
+NUMERIC_TAGS = (*METRIC_TAGS, *COST_TAGS)
+REQUIRED_TAGS = (*NUMERIC_TAGS, "data_version")
 # Noms de modèles sans apostrophe ni espace : ils sont insérés dans les filtres de recherche MLflow
 MODEL_NAME_PATTERN = re.compile(r"[\w.\-]+")
+# Identifiant de run MLflow (uuid4 en hexadécimal) : lui aussi inséré dans un filtre de recherche
+RUN_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 
 
 # Statut d'une version de modèle prête à être chargée (libellé du registre MLflow)
@@ -42,6 +52,10 @@ class PromotionRefusedError(RuntimeError):
     """Promotion refusée par la garde : le champion en place reste servi."""
 
 
+class VersionNotReadyError(RuntimeError):
+    """Version du registre dont l'enregistrement n'est pas terminé (statut autre que READY)."""
+
+
 @dataclass(frozen=True)
 class VersionMetrics:
     """Mesures d'une version du registre, lues dans ses tags, utiles à la promotion.
@@ -50,7 +64,8 @@ class VersionMetrics:
       à choisir le modèle et le seuil ; c'est elle qui compare deux versions ;
     - ``holdout_*`` : mesures sur le jeu d'évaluation, utilisées seulement comme contrôles ;
     - ``baseline_cost_mean`` : coût de la meilleure politique triviale (tout accepter ou tout
-      refuser) sur le même jeu d'évaluation.
+      refuser) sur le même jeu d'évaluation ;
+    - ``cost_fn`` et ``cost_fp`` : coûts métier avec lesquels les coûts moyens ont été calculés.
     """
 
     version: str
@@ -59,6 +74,8 @@ class VersionMetrics:
     oof_cost_mean: float
     baseline_cost_mean: float
     data_version: str
+    cost_fn: float
+    cost_fp: float
     serving_checked: bool
     code_modified: str | None = None  # "true", "false", "inconnu", ou None (tag absent)
 
@@ -72,7 +89,7 @@ class VersionMetrics:
                 f"Version {model_version.version} de {model_version.name} : tags manquants "
                 f"{missing}, impossible d'évaluer la promotion"
             )
-        values = {key: float(tags[key]) for key in METRIC_TAGS}
+        values = {key: float(tags[key]) for key in NUMERIC_TAGS}
         # Une valeur NaN rendrait toutes les comparaisons de la garde fausses, donc la passerait
         not_finite = {key: value for key, value in values.items() if not math.isfinite(value)}
         if not_finite:
@@ -96,9 +113,9 @@ class PromotionGuard:
     La garde ne sélectionne pas de modèle : le modèle et son seuil ont été choisis sur les
     prédictions out-of-fold. Contrôles sur la version seule : AUC non suspecte, serving
     validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu, code
-    commité. Face à un champion construit sur les mêmes données, la comparaison porte sur le
-    coût OOF : le jeu d'évaluation n'oriente ainsi aucun choix entre versions et reste un
-    contrôle.
+    commité. Face à un champion construit sur les mêmes données et avec les mêmes coûts
+    métier, la comparaison porte sur le coût OOF : le jeu d'évaluation n'oriente ainsi aucun
+    choix entre versions et reste un contrôle.
 
     Limite : le coût OOF d'une nouvelle version est celui du gagnant de sa recherche, donc
     légèrement optimiste, et la comparaison n'a pas de marge de bruit. Elle protège contre une
@@ -114,12 +131,22 @@ class PromotionGuard:
         # Pas de champion, ou version déjà champion : rien à comparer
         if champion is None or champion.version == candidate.version:
             return reasons
+        comparable = True
         if champion.data_version != candidate.data_version:
+            comparable = False
             reasons.append(
                 f"données différentes du champion (version {champion.version}) : coûts non "
                 "comparables, promotion à décider et à faire manuellement"
             )
-        elif candidate.oof_cost_mean > champion.oof_cost_mean:
+        if (candidate.cost_fn, candidate.cost_fp) != (champion.cost_fn, champion.cost_fp):
+            comparable = False
+            reasons.append(
+                f"coûts métier différents du champion (version {champion.version}) : FN / FP "
+                f"{candidate.cost_fn:g} / {candidate.cost_fp:g} contre {champion.cost_fn:g} / "
+                f"{champion.cost_fp:g}, coûts OOF non comparables, promotion à décider et à "
+                "faire manuellement"
+            )
+        if comparable and candidate.oof_cost_mean > champion.oof_cost_mean:
             reasons.append(
                 f"coût moyen OOF {candidate.oof_cost_mean:.4f} supérieur à celui du "
                 f"champion (version {champion.version}) : {champion.oof_cost_mean:.4f}"
@@ -141,7 +168,7 @@ class PromotionGuard:
                 f"coût moyen {candidate.holdout_cost_mean:.4f} non inférieur à celui de la "
                 f"meilleure politique triviale ({candidate.baseline_cost_mean:.4f})"
             )
-        if candidate.code_modified in ("true", "inconnu"):
+        if candidate.code_modified in NON_REPRODUCIBLE_CODE_STATES:
             reasons.append(
                 f"modèle issu d'un code non commité ou d'état inconnu ({CODE_MODIFIED_TAG} = "
                 f"{candidate.code_modified}) : le commit enregistré ne le reproduit pas"
@@ -159,6 +186,7 @@ class ModelRegistryManager:
     """Opérations du registre pour un modèle enregistré donné."""
 
     def __init__(self, client: MlflowClient, model_name: str) -> None:
+        """Vérifie le nom du modèle et que le client vise le registre global de MLflow."""
         if not MODEL_NAME_PATTERN.fullmatch(model_name):
             raise ValueError(
                 f"nom de modèle invalide : {model_name!r} (lettres, chiffres, point, tiret, tiret bas)"
@@ -178,16 +206,22 @@ class ModelRegistryManager:
         Lève une erreur si cette version n'est pas prête (enregistrement interrompu) : la
         réutiliser ferait échouer le chargement à chaque réexécution.
         """
+        if not RUN_ID_PATTERN.fullmatch(run_id):
+            raise ValueError(f"run_id invalide : {run_id!r} (32 caractères hexadécimaux attendus)")
         versions = self.client.search_model_versions(f"name = '{self.model_name}' and run_id = '{run_id}'")
         if not versions:
             return None
         version = min(versions, key=lambda v: int(v.version))
-        if version.status != READY_STATUS:
-            raise RuntimeError(
-                f"Version {version.version} de {self.model_name} au statut {version.status} : "
-                "la supprimer dans le registre avant de relancer l'enregistrement"
-            )
+        self._ensure_ready(version, "la supprimer dans le registre avant de relancer l'enregistrement")
         return version
+
+    def _ensure_ready(self, model_version: ModelVersion, action: str) -> None:
+        """Lève VersionNotReadyError si la version n'est pas au statut READY."""
+        if model_version.status != READY_STATUS:
+            raise VersionNotReadyError(
+                f"Version {model_version.version} de {self.model_name} au statut "
+                f"{model_version.status} : {action}"
+            )
 
     def register_run_model(
         self, run_id: str, model_uri: str, tags: dict[str, str]
@@ -214,7 +248,13 @@ class ModelRegistryManager:
         return VersionMetrics.from_model_version(champion)
 
     def mark_candidate(self, version: str) -> None:
-        """Désigne la version à contrôler par le serving, sans la promouvoir."""
+        """Désigne la version à contrôler par le serving, sans la promouvoir.
+
+        Refuse une version dont l'enregistrement n'est pas terminé : elle ne pourrait pas
+        être chargée par le serving.
+        """
+        model_version = self.client.get_model_version(self.model_name, str(version))
+        self._ensure_ready(model_version, "impossible de la désigner candidate")
         self.client.set_registered_model_alias(self.model_name, CANDIDATE_ALIAS, version)
 
     def mark_serving_checked(self, version: str) -> None:
@@ -224,8 +264,17 @@ class ModelRegistryManager:
     def promote(self, version: str, guard: PromotionGuard = PromotionGuard()) -> VersionMetrics | None:
         """Fait de la version candidate le champion validé, si la garde l'autorise.
 
-        Renvoie les mesures du champion précédent (None s'il n'y en avait pas). Le tag de
-        validation est posé avant l'alias : un champion n'existe jamais sans lui.
+        Renvoie les mesures du champion précédent (None s'il n'y en avait pas ; la version
+        elle-même si elle était déjà champion). Le tag de validation est posé avant l'alias :
+        un champion n'existe jamais sans lui. Seule une version au statut READY est promue.
+
+        Quand la promotion remplace un autre champion, la nouvelle version reçoit le tag
+        ``previous_champion`` avec le numéro de l'ancienne. Retour arrière : réattribuer
+        l'alias ``champion`` à cette version, par exemple
+        ``client.set_registered_model_alias(nom, "champion", tags["previous_champion"])`` ;
+        le serving qui charge ``models:/<nom>@champion`` sert l'ancienne version dès son
+        prochain chargement. Le tag ``validation`` de la version retirée reste en place :
+        consigner la raison du retour arrière dans un tag ou la description de cette version.
         """
         aliases = self.client.get_registered_model(self.model_name).aliases
         # Les alias renvoient le numéro de version en entier : comparaison sous forme de texte
@@ -234,14 +283,18 @@ class ModelRegistryManager:
                 f"La version {version} ne porte pas l'alias {CANDIDATE_ALIAS} : "
                 "elle n'a pas passé les contrôles du serving"
             )
-        candidate = VersionMetrics.from_model_version(
-            self.client.get_model_version(self.model_name, str(version))
-        )
+        model_version = self.client.get_model_version(self.model_name, str(version))
+        self._ensure_ready(model_version, "impossible de la promouvoir")
+        candidate = VersionMetrics.from_model_version(model_version)
         previous = self.champion_metrics()
         refusals = guard.refusals(candidate, previous)
         if refusals:
             raise PromotionRefusedError("Promotion refusée : " + " ; ".join(refusals))
-        self.client.set_model_version_tag(self.model_name, str(version), "validation", "valide")
+        self.client.set_model_version_tag(self.model_name, str(version), VALIDATION_TAG, "valide")
+        if previous is not None and previous.version != candidate.version:
+            self.client.set_model_version_tag(
+                self.model_name, str(version), PREVIOUS_CHAMPION_TAG, previous.version
+            )
         self.client.set_registered_model_alias(self.model_name, CHAMPION_ALIAS, str(version))
         self.client.delete_registered_model_alias(self.model_name, CANDIDATE_ALIAS)
         return previous

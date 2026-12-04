@@ -89,6 +89,8 @@ def test_registre_alias_puis_promotion_controlee(
         "oof_cost_mean": "0.485",
         "baseline_cost_mean": "0.807",
         "data_version": "synthetique",
+        "cost_fn": "10.0",
+        "cost_fp": "1.0",
         "code_non_commite": "false",
     }
     version, created = manager.register_run_model(run_id, model_uri, tags)

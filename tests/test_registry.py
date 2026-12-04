@@ -4,21 +4,28 @@ Les tests utilisent un magasin MLflow SQLite temporaire : la base du projet n'es
 Exécution depuis la racine du projet : uv run pytest tests/test_registry.py
 """
 
+import math
+import re
 from pathlib import Path
 
 import mlflow
 import mlflow.pyfunc
 import pytest
 from mlflow import MlflowClient
+from mlflow.entities.model_registry import ModelVersion
 
+from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
 from src.modeling.registry import (
     CANDIDATE_ALIAS,
     CHAMPION_ALIAS,
+    PREVIOUS_CHAMPION_TAG,
     ModelRegistryManager,
     PromotionGuard,
     PromotionRefusedError,
     VersionMetrics,
+    VersionNotReadyError,
 )
+from src.tracking import CODE_MODIFIED_TAG, RunProvenance
 
 MODEL_NAME = "modele-de-test"
 
@@ -40,6 +47,8 @@ def metrics(
     data_version: str = "abc",
     serving_checked: bool = True,
     code_modified: str | None = "false",
+    cost_fn: float = 10.0,
+    cost_fp: float = 1.0,
 ) -> VersionMetrics:
     """Construit des métriques de version plausibles pour les tests de la garde."""
     return VersionMetrics(
@@ -49,6 +58,8 @@ def metrics(
         oof_cost_mean=oof_cost,
         baseline_cost_mean=baseline,
         data_version=data_version,
+        cost_fn=cost_fn,
+        cost_fp=cost_fp,
         serving_checked=serving_checked,
         code_modified=code_modified,
     )
@@ -61,6 +72,8 @@ VALID_TAGS = {
     "oof_cost_mean": "0.485",
     "baseline_cost_mean": "0.807",
     "data_version": "abc",
+    "cost_fn": "10.0",
+    "cost_fp": "1.0",
 }
 
 
@@ -73,7 +86,18 @@ def test_guard_accepts_first_champion_with_plausible_auc():
 
 def test_guard_refuses_suspicious_auc():
     refusals = PromotionGuard().refusals(metrics(auc=0.83), champion=None)
-    assert len(refusals) == 1 and "0.82" in refusals[0]
+    assert len(refusals) == 1 and str(AUC_SUSPICION_THRESHOLD) in refusals[0]
+
+
+def test_guard_accepts_auc_equal_to_suspicion_threshold():
+    # Règle stricte : seule une AUC supérieure au seuil est suspecte
+    assert PromotionGuard().refusals(metrics(auc=AUC_SUSPICION_THRESHOLD), champion=None) == []
+
+
+def test_guard_accumulates_refusals():
+    refusals = PromotionGuard().refusals(metrics(auc=0.83, serving_checked=False), champion=None)
+    assert len(refusals) == 2
+    assert str(AUC_SUSPICION_THRESHOLD) in refusals[0] and "serving" in refusals[1]
 
 
 def test_guard_refuses_oof_cost_regression_against_champion():
@@ -105,10 +129,29 @@ def test_guard_refuses_model_no_better_than_trivial_policy():
     assert len(refusals) == 1 and "triviale" in refusals[0]
 
 
+def test_guard_refuses_holdout_cost_equal_to_trivial_policy():
+    refusals = PromotionGuard().refusals(metrics(cost=0.807, oof_cost=0.807, baseline=0.807), champion=None)
+    assert len(refusals) == 1 and "triviale" in refusals[0]
+
+
 @pytest.mark.parametrize("state", ["true", "inconnu"])
 def test_guard_refuses_model_from_uncommitted_code(state):
     refusals = PromotionGuard().refusals(metrics(code_modified=state), champion=None)
     assert len(refusals) == 1 and "non commité" in refusals[0]
+
+
+@pytest.mark.parametrize("code_modified", [True, None])
+def test_guard_refuses_non_reproducible_state_produced_by_provenance(code_modified):
+    # Lien entre les deux modules : la valeur écrite par RunProvenance est celle que lit la garde
+    provenance = RunProvenance(git_commit="abc", code_modified=code_modified)
+    state = provenance.tags()[CODE_MODIFIED_TAG]
+    refusals = PromotionGuard().refusals(metrics(code_modified=state), champion=None)
+    assert len(refusals) == 1 and "non commité" in refusals[0]
+
+
+def test_guard_accepts_clean_state_produced_by_provenance():
+    state = RunProvenance(git_commit="abc", code_modified=False).tags()[CODE_MODIFIED_TAG]
+    assert PromotionGuard().refusals(metrics(code_modified=state), champion=None) == []
 
 
 def test_guard_accepts_version_registered_before_provenance_tag():
@@ -121,10 +164,37 @@ def test_guard_refuses_large_oof_holdout_gap():
     assert len(refusals) == 1 and "écart" in refusals[0]
 
 
+def test_guard_refuses_holdout_worse_than_oof():
+    # L'écart est contrôlé dans les deux sens : un holdout nettement pire est aussi suspect
+    refusals = PromotionGuard().refusals(metrics(cost=0.56, oof_cost=0.485), champion=None)
+    assert len(refusals) == 1 and "écart" in refusals[0]
+
+
+def test_guard_accepts_gap_equal_to_limit():
+    # Coût OOF nul : la différence flottante vaut exactement la limite (règle stricte >)
+    candidate = metrics(cost=MAX_OOF_HOLDOUT_COST_GAP, oof_cost=0.0)
+    assert abs(candidate.holdout_cost_mean - candidate.oof_cost_mean) == MAX_OOF_HOLDOUT_COST_GAP
+    assert PromotionGuard().refusals(candidate, champion=None) == []
+
+
+def test_guard_refuses_gap_slightly_above_limit():
+    candidate = metrics(cost=math.nextafter(MAX_OOF_HOLDOUT_COST_GAP, 1.0), oof_cost=0.0)
+    refusals = PromotionGuard().refusals(candidate, champion=None)
+    assert len(refusals) == 1 and "écart" in refusals[0]
+
+
 def test_guard_refuses_comparison_on_different_data():
     champion = metrics(version="1", data_version="autre")
     refusals = PromotionGuard().refusals(metrics(), champion=champion)
     assert len(refusals) == 1 and "données" in refusals[0]
+
+
+@pytest.mark.parametrize(("cost_fn", "cost_fp"), [(20.0, 1.0), (10.0, 2.0)])
+def test_guard_refuses_comparison_with_different_costs(cost_fn, cost_fp):
+    # Coûts métier différents : les coûts OOF ne sont pas sur la même échelle
+    champion = metrics(version="1", oof_cost=0.60)
+    refusals = PromotionGuard().refusals(metrics(cost_fn=cost_fn, cost_fp=cost_fp), champion=champion)
+    assert len(refusals) == 1 and "coûts métier" in refusals[0]
 
 
 def test_guard_accepts_same_version_already_champion():
@@ -185,6 +255,7 @@ def test_promote_moves_candidate_to_champion(registry):
     champion = client.get_model_version_by_alias(MODEL_NAME, CHAMPION_ALIAS)
     assert champion.version == version.version
     assert champion.tags["validation"] == "valide"
+    assert PREVIOUS_CHAMPION_TAG not in champion.tags  # premier champion : rien à restaurer
     assert CANDIDATE_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
     assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79, code_modified=None)
 
@@ -209,7 +280,7 @@ def test_promote_refuses_suspicious_auc_and_keeps_no_champion(registry):
     version = _registered(manager, run_id, model_uri, tags)
     manager.mark_candidate(version)
     manager.mark_serving_checked(version)
-    with pytest.raises(PromotionRefusedError, match=r"0.82"):
+    with pytest.raises(PromotionRefusedError, match=re.escape(str(AUC_SUSPICION_THRESHOLD))):
         manager.promote(version)
     model = client.get_registered_model(MODEL_NAME)
     assert CHAMPION_ALIAS not in model.aliases
@@ -224,14 +295,65 @@ def test_missing_tags_give_explicit_error(registry):
         manager.promote(version)
 
 
+def _version_with_status(version: str, status: str, run_id: str | None = None) -> ModelVersion:
+    """Version du registre au statut donné, construite par le constructeur public de MLflow."""
+    return ModelVersion(
+        name=MODEL_NAME,
+        version=version,
+        creation_timestamp=0,
+        run_id=run_id,
+        status=status,
+        tags=[],
+    )
+
+
 def test_version_not_ready_is_not_reused(monkeypatch: pytest.MonkeyPatch, registry):
-    manager, run_id, model_uri, client = registry
+    manager, run_id, model_uri, _ = registry
     _registered(manager, run_id, model_uri, {})
-    pending = client.search_model_versions(f"name = '{MODEL_NAME}'")[0]
-    pending._status = "PENDING_REGISTRATION"
+    pending = _version_with_status("1", "PENDING_REGISTRATION", run_id)
     monkeypatch.setattr(manager.client, "search_model_versions", lambda *args, **kwargs: [pending])
-    with pytest.raises(RuntimeError, match="PENDING_REGISTRATION"):
+    with pytest.raises(VersionNotReadyError, match="PENDING_REGISTRATION"):
         manager.find_version_for_run(run_id)
+
+
+@pytest.mark.parametrize("status", ["PENDING_REGISTRATION", "FAILED_REGISTRATION"])
+def test_mark_candidate_refuses_version_not_ready(monkeypatch: pytest.MonkeyPatch, registry, status):
+    manager, run_id, model_uri, client = registry
+    version = _registered(manager, run_id, model_uri, VALID_TAGS)
+    not_ready = _version_with_status(version, status, run_id)
+    monkeypatch.setattr(manager.client, "get_model_version", lambda *args, **kwargs: not_ready)
+    with pytest.raises(VersionNotReadyError, match=status):
+        manager.mark_candidate(version)
+    assert CANDIDATE_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
+
+
+@pytest.mark.parametrize("status", ["PENDING_REGISTRATION", "FAILED_REGISTRATION"])
+def test_promote_refuses_version_not_ready(monkeypatch: pytest.MonkeyPatch, registry, status):
+    manager, run_id, model_uri, client = registry
+    version = _registered(manager, run_id, model_uri, VALID_TAGS)
+    manager.mark_candidate(version)
+    manager.mark_serving_checked(version)
+    not_ready = _version_with_status(version, status, run_id)
+    monkeypatch.setattr(manager.client, "get_model_version", lambda *args, **kwargs: not_ready)
+    with pytest.raises(VersionNotReadyError, match=status):
+        manager.promote(version)
+    assert CHAMPION_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
+
+
+def test_find_version_refuses_malformed_run_id(registry):
+    # Le run_id est inséré dans le filtre de recherche : apostrophe et texte libre interdits
+    manager, *_ = registry
+    with pytest.raises(ValueError, match="run_id"):
+        manager.find_version_for_run("abc' or name = 'autre")
+
+
+def test_missing_cost_tags_give_explicit_error(registry):
+    manager, run_id, model_uri, _ = registry
+    tags = {key: value for key, value in VALID_TAGS.items() if key != "cost_fn"}
+    version = _registered(manager, run_id, model_uri, tags)
+    manager.mark_candidate(version)
+    with pytest.raises(ValueError, match="cost_fn"):
+        manager.promote(version)
 
 
 def test_manager_refuses_client_on_another_registry(tmp_path: Path, registry):
@@ -262,3 +384,85 @@ def test_promote_refuses_candidate_without_serving_check(registry):
     with pytest.raises(PromotionRefusedError, match="serving"):
         manager.promote(version)
     assert CHAMPION_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
+
+
+# --- Promotions successives (deux runs, magasin SQLite temporaire) ----------
+
+
+def _log_new_run_model() -> tuple[str, str]:
+    """Journalise un second run avec son modèle dans l'expérience de test ; renvoie run et URI."""
+    experiment = mlflow.get_experiment_by_name("test")
+    assert experiment is not None
+    with mlflow.start_run(experiment_id=experiment.experiment_id) as run:
+        model_info = mlflow.pyfunc.log_model(name="model", python_model=ConstantModel())
+    return run.info.run_id, model_info.model_uri
+
+
+def _checked_candidate(manager, run_id, model_uri, tags) -> str:
+    """Enregistre la version, la désigne candidate et atteste les contrôles du serving."""
+    version = _registered(manager, run_id, model_uri, tags)
+    manager.mark_candidate(version)
+    manager.mark_serving_checked(version)
+    return version
+
+
+@pytest.fixture
+def champion_v1(registry):
+    """Registre dont la version 1 (coût OOF 0.485) est déjà champion."""
+    manager, run_id, model_uri, client = registry
+    first = _checked_candidate(manager, run_id, model_uri, VALID_TAGS)
+    manager.promote(first)
+    return manager, client, first
+
+
+def test_promote_better_version_replaces_champion(champion_v1):
+    manager, client, first = champion_v1
+    run_id, model_uri = _log_new_run_model()
+    second = _checked_candidate(manager, run_id, model_uri, {**VALID_TAGS, "oof_cost_mean": "0.47"})
+
+    previous = manager.promote(second)
+
+    assert previous is not None and previous.version == first
+    assert previous.oof_cost_mean == 0.485
+    aliases = client.get_registered_model(MODEL_NAME).aliases
+    assert str(aliases[CHAMPION_ALIAS]) == second and CANDIDATE_ALIAS not in aliases
+    tags = client.get_model_version(MODEL_NAME, second).tags
+    assert tags[PREVIOUS_CHAMPION_TAG] == first
+    assert tags["validation"] == "valide"
+
+
+def test_promote_worse_version_keeps_champion(champion_v1):
+    manager, client, first = champion_v1
+    run_id, model_uri = _log_new_run_model()
+    second = _checked_candidate(manager, run_id, model_uri, {**VALID_TAGS, "oof_cost_mean": "0.50"})
+
+    with pytest.raises(PromotionRefusedError, match="OOF"):
+        manager.promote(second)
+
+    aliases = client.get_registered_model(MODEL_NAME).aliases
+    assert str(aliases[CHAMPION_ALIAS]) == first
+    tags = client.get_model_version(MODEL_NAME, second).tags
+    assert "validation" not in tags and PREVIOUS_CHAMPION_TAG not in tags
+
+
+def test_promote_version_with_other_costs_keeps_champion(champion_v1):
+    manager, client, first = champion_v1
+    run_id, model_uri = _log_new_run_model()
+    tags = {**VALID_TAGS, "cost_fn": "20.0", "oof_cost_mean": "0.47"}
+    second = _checked_candidate(manager, run_id, model_uri, tags)
+
+    with pytest.raises(PromotionRefusedError, match="coûts métier"):
+        manager.promote(second)
+    assert str(client.get_registered_model(MODEL_NAME).aliases[CHAMPION_ALIAS]) == first
+
+
+def test_repromoting_current_champion_is_idempotent(champion_v1):
+    manager, client, first = champion_v1
+    manager.mark_candidate(first)
+
+    previous = manager.promote(first)
+
+    assert previous is not None and previous.version == first
+    aliases = client.get_registered_model(MODEL_NAME).aliases
+    assert str(aliases[CHAMPION_ALIAS]) == first and CANDIDATE_ALIAS not in aliases
+    assert PREVIOUS_CHAMPION_TAG not in client.get_model_version(MODEL_NAME, first).tags
