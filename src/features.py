@@ -447,6 +447,36 @@ HISTORY_TABLES = {
     "CC": ["CC_MONTHS_COUNT"],
 }
 
+# Nombre maximal d'identifiants cités dans un message d'erreur de cardinalité
+MAX_IDS_IN_MESSAGE = 10
+
+
+def _check_unique_requests(app: pd.DataFrame) -> None:
+    """Vérifie qu'une demande (SK_ID_CURR) n'apparaît qu'une fois dans train et test réunis.
+
+    Un doublon dupliquerait la demande dans le jeu de modélisation, ou la placerait à la
+    fois en train et en test. Le contrôle lève une ValueError (et non un assert, supprimé
+    par python -O) avant toute jointure, avec les premiers identifiants concernés.
+    """
+    duplicated = app.index[app.index.duplicated()].unique()
+    if not duplicated.empty:
+        shown = sorted(duplicated)[:MAX_IDS_IN_MESSAGE]
+        raise ValueError(
+            f"{len(duplicated)} SK_ID_CURR en double dans application_train et "
+            f"application_test réunis, par exemple {shown} : chaque demande doit apparaître "
+            "une seule fois"
+        )
+
+
+def _check_request_count(data: pd.DataFrame, expected: int, step: str) -> None:
+    """Vérifie que l'étape ``step`` a conservé exactement ``expected`` demandes.
+
+    Contrôle de cardinalité obligatoire : lève une ValueError (maintenue sous python -O)
+    si des lignes ont été dupliquées ou perdues.
+    """
+    if len(data) != expected:
+        raise ValueError(f"Contrôle de cardinalité ({step}) : {len(data)} demandes au lieu de {expected}")
+
 
 def build_features(raw_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Construit les jeux train (avec TARGET) et test (sans TARGET), une ligne par demande.
@@ -460,6 +490,7 @@ def build_features(raw_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
 
     # Train et test sont nettoyés par la même fonction (aucun paramètre appris)
     app = application_features(pd.concat([train, test], ignore_index=True))
+    _check_unique_requests(app)
 
     bureau = pd.read_csv(raw_dir / "bureau.csv")
     history = [bureau_features(bureau, pd.read_csv(raw_dir / "bureau_balance.csv"))]
@@ -481,9 +512,11 @@ def build_features(raw_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     has_cols = [c for c in data.columns if c.startswith("BUREAU_HAS_")]
     data[has_cols] = data[has_cols].fillna(0).astype("int64")
 
-    assert len(data) == n_train + n_test, "La jointure a modifié le nombre de demandes"
+    _check_request_count(data, n_train + n_test, "jointure des tables d'historique")
     train_out = data[data["TARGET"].notna()].copy()
     test_out = data[data["TARGET"].isna()].drop(columns="TARGET")
+    # Une demande de train sans TARGET basculerait dans test : la séparation est vérifiée
+    _check_request_count(train_out, n_train, "séparation train : demandes avec TARGET")
+    _check_request_count(test_out, n_test, "séparation test : demandes sans TARGET")
     train_out["TARGET"] = train_out["TARGET"].astype("int64")
-    assert (len(train_out), len(test_out)) == (n_train, n_test)
     return train_out, test_out
