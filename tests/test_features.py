@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from src.features import (
+    HISTORY_TABLES,
     _check_request_count,
     application_features,
     build_features,
@@ -188,3 +189,92 @@ def test_controle_du_nombre_de_demandes_apres_jointure() -> None:
     _check_request_count(data, expected=3, step="jointure")  # effectif conforme : aucune erreur
     with pytest.raises(ValueError, match=r"jointure.*3 demandes au lieu de 2"):
         _check_request_count(data, expected=2, step="jointure")
+
+
+# ---------------------------------------------------------------------------
+# Cas limites des tables d'historique
+# ---------------------------------------------------------------------------
+# Fichiers d'historique reliés aux demandes par SK_ID_CURR, et famille de variables associée
+HISTORY_FILES = {
+    "bureau.csv": "BUREAU",
+    "previous_application.csv": "PREV",
+    "installments_payments.csv": "INST",
+    "POS_CASH_balance.csv": "POS",
+    "credit_card_balance.csv": "CC",
+}
+
+
+def _aggregate(file_name: str, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Applique à ``tables`` la fonction d'agrégation du fichier ``file_name``."""
+    if file_name == "bureau.csv":
+        return bureau_features(tables["bureau.csv"], tables["bureau_balance.csv"])
+    builders = {
+        "previous_application.csv": previous_features,
+        "installments_payments.csv": installments_features,
+        "POS_CASH_balance.csv": pos_cash_features,
+        "credit_card_balance.csv": credit_card_features,
+    }
+    return builders[file_name](tables[file_name])
+
+
+@pytest.mark.parametrize("file_name", list(HISTORY_FILES))
+def test_agregation_d_une_table_vide_garde_le_schema(raw_dir: Path, file_name: str) -> None:
+    """Une table d'historique vide (colonnes et types conservés) donne zéro client et
+    exactement les mêmes colonnes que la table complète ; pour bureau, bureau_balance est
+    vidé avec elle."""
+    tables = {name: pd.read_csv(raw_dir / name) for name in [*HISTORY_FILES, "bureau_balance.csv"]}
+    emptied = [file_name, "bureau_balance.csv"] if file_name == "bureau.csv" else [file_name]
+    empty_tables = {**tables, **{name: tables[name].iloc[:0] for name in emptied}}
+
+    full = _aggregate(file_name, tables)
+    empty = _aggregate(file_name, empty_tables)
+
+    assert empty.empty
+    assert list(empty.columns) == list(full.columns)
+
+
+def _rewrite_history(raw_dir: Path, file_name: str, transform: str) -> None:
+    """Réécrit un fichier d'historique : ``vide`` (en-tête seul) ou ``absents`` (client 99)."""
+    table = pd.read_csv(raw_dir / file_name)
+    rewritten = table.iloc[:0] if transform == "vide" else table.assign(SK_ID_CURR=99)
+    rewritten.to_csv(raw_dir / file_name, index=False)
+
+
+@pytest.mark.parametrize("transform", ["vide", "absents"])
+@pytest.mark.parametrize("file_name", list(HISTORY_FILES))
+def test_build_features_historique_vide_ou_sans_demande(
+    raw_dir: Path, file_name: str, transform: str
+) -> None:
+    """Table vide, ou dont toutes les lignes visent des clients sans demande : aucune ligne
+    créée ni perdue, schéma inchangé, indicateur de présence et compteurs à 0."""
+    reference_train, reference_test = build_features(raw_dir)
+    _rewrite_history(raw_dir, file_name, transform)
+
+    train, test = build_features(raw_dir)
+
+    assert list(train.index) == [1, 2, 3] and list(test.index) == [4]
+    assert list(train.columns) == list(reference_train.columns)
+    assert list(test.columns) == list(reference_test.columns)
+    family = HISTORY_FILES[file_name]
+    data = pd.concat([train.drop(columns="TARGET"), test])
+    assert (data[f"HAS_{family}_HISTORY"] == 0).all()
+    count_cols = HISTORY_TABLES[family]
+    assert (data[count_cols] == 0).all().all()
+    assert (data[count_cols].dtypes == "int64").all()
+    # Les autres familles ne sont pas affectées
+    other = next(name for name in HISTORY_TABLES if name != family)
+    pd.testing.assert_series_equal(train[f"HAS_{other}_HISTORY"], reference_train[f"HAS_{other}_HISTORY"])
+
+
+def test_build_features_client_sans_aucun_historique(raw_dir: Path) -> None:
+    """Client 3, absent de toutes les tables d'historique : indicateurs et compteurs à 0,
+    parts et ratios manquants (non définis), jamais remplacés par 0."""
+    train, _ = build_features(raw_dir)
+    client = train.loc[3]
+    for family, count_cols in HISTORY_TABLES.items():
+        assert client[f"HAS_{family}_HISTORY"] == 0
+        assert (client[count_cols] == 0).all()
+    has_cols = [c for c in train.columns if c.startswith("BUREAU_HAS_")]
+    assert (client[has_cols] == 0).all()
+    shares = ["BUREAU_ACTIVE_SHARE", "PREV_APPROVED_SHARE", "INST_LATE_SHARE", "POS_LATE_SHARE"]
+    assert client[[*shares, "CC_UTILISATION_MEAN"]].isna().all()
