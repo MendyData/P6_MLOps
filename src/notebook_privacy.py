@@ -4,8 +4,10 @@ Le jeu Home Credit (Kaggle) ne doit pas être redistribué : les notebooks publi
 gardent leurs sorties agrégées (taux, distributions, graphiques, métriques), qui assurent la
 traçabilité, mais pas les lignes de clients individuels.
 
-Les chemins du poste (C:\\Users\\<compte>\\...) présents dans les avertissements sont aussi
-remplacés par « ~ » : ils révèleraient le compte Windows et l'arborescence locale.
+Les chemins du poste (C:\\Users\\<compte>\\..., /c/Users/<compte>, /home/<compte>,
+/Users/<compte>) présents dans les avertissements, les traces d'erreur et les sorties riches
+(HTML, Markdown, JSON) sont aussi remplacés par « ~ » : ils révèleraient le compte et
+l'arborescence locale.
 
 Une cellule est concernée si :
 - elle porte le tag ``donnees-individuelles`` (explication d'un client, valeurs extrêmes) ;
@@ -20,8 +22,11 @@ Usage, depuis la racine du projet :
 
 import argparse
 import copy
+import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -39,11 +44,26 @@ CLIENT_ID = r"(?:1\d{5}|[23]\d{5}|4[0-5]\d{4})"
 ID_END = r"(?![\d.,])"
 ROW_WITH_CLIENT_ID = re.compile(r"SK_ID_CURR[^\n]*\n(?:[^\n]*\n)?\s*(?:\d+\s+)?" + CLIENT_ID + ID_END)
 NAMED_CLIENT = re.compile(r"[Cc]lient\s+" + CLIENT_ID + ID_END)
-# Dossier personnel Windows, séparateurs \\ ou /
 # Notebook ou cellule au format JSON de nbformat
 NotebookDict = dict[str, Any]
+# Représentations textuelles d'une sortie riche inspectées et nettoyées
+TEXT_KINDS = ("text/plain", "text/html", "text/markdown")
+JSON_KIND = "application/json"
 
-USER_HOME = re.compile(r"[A-Za-z]:[\\/]Users[\\/][^\\/\n\"']+")
+# Dossier personnel du poste, remplacé par « ~ » :
+# - Windows : X:\Users\<compte>, séparateurs \, \\ (repr Python d'un chemin) ou / ;
+# - Git Bash : /x/Users/<compte> ; le compte Windows peut contenir des espaces ;
+# - Linux et macOS : /home/<compte> et /Users/<compte>, compte sans espace.
+# Les formes POSIX exigent un nom de compte et un début de chemin (pas de lettre, de point,
+# de deux-points, de tiret ni de barre juste avant) : « /home » seul ou une URL ne sont pas visés.
+WINDOWS_SEP = r"(?:\\{1,2}|/)"
+WINDOWS_ACCOUNT = r"[^\\/\n\"']+"
+POSIX_START = r"(?<![\w.:/-])"
+USER_HOME = re.compile(
+    rf"[A-Za-z]:{WINDOWS_SEP}Users{WINDOWS_SEP}{WINDOWS_ACCOUNT}"
+    rf"|{POSIX_START}/[A-Za-z]/Users/{WINDOWS_ACCOUNT}"
+    rf"|{POSIX_START}/(?:home|Users)/[^\s\\/\"']+"
+)
 
 
 class NotebookPrivacy:
@@ -51,11 +71,21 @@ class NotebookPrivacy:
 
     @staticmethod
     def output_text(output: NotebookDict) -> str:
-        """Texte d'une sortie : flux, texte brut ou tableau HTML."""
+        """Texte d'une sortie : flux, texte brut, HTML, Markdown, JSON ou trace d'erreur.
+
+        Le JSON est sérialisé (barres obliques inverses doublées, couvertes par ``USER_HOME``) ;
+        une erreur fournit son message (``evalue``) puis les lignes de sa trace.
+        """
         if "text" in output:
             return "".join(output["text"])
         data = output.get("data", {})
-        return "".join("".join(data.get(kind, "")) for kind in ("text/plain", "text/html"))
+        parts = ["".join(data.get(kind, "")) for kind in TEXT_KINDS]
+        if JSON_KIND in data:
+            parts.append(json.dumps(data[JSON_KIND], ensure_ascii=False, indent=1))
+        if output.get("output_type") == "error":
+            parts.append(output.get("evalue", ""))
+            parts.append("\n".join(output.get("traceback", [])))
+        return "\n".join(part for part in parts if part)
 
     @classmethod
     def is_redacted(cls, cell: NotebookDict) -> bool:
@@ -83,15 +113,34 @@ class NotebookPrivacy:
             and any(USER_HOME.search(cls.output_text(output)) for output in cell.get("outputs", []))
         ]
 
-    @staticmethod
-    def _strip_local_paths(cell: NotebookDict) -> None:
-        """Remplace, dans les sorties texte de la cellule, le dossier personnel par « ~ »."""
+    @classmethod
+    def _strip_json(cls, value: Any) -> Any:
+        """Copie d'une valeur JSON dont chaque chaîne (clés comprises) est nettoyée du dossier personnel."""
+        if isinstance(value, str):
+            return USER_HOME.sub("~", value)
+        if isinstance(value, dict):
+            return {cls._strip_json(key): cls._strip_json(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [cls._strip_json(item) for item in value]
+        return value
+
+    @classmethod
+    def _strip_local_paths(cls, cell: NotebookDict) -> None:
+        """Remplace, dans toutes les sorties de la cellule, le dossier personnel par « ~ ».
+
+        Appelée sur la copie produite par ``redact`` : la cellule d'origine n'est pas modifiée.
+        """
         for output in cell.get("outputs", []):
             if "text" in output:
                 output["text"] = USER_HOME.sub("~", "".join(output["text"]))
-            for kind in ("text/plain", "text/html"):
-                if kind in output.get("data", {}):
-                    output["data"][kind] = USER_HOME.sub("~", "".join(output["data"][kind]))
+            data = output.get("data", {})
+            for kind in TEXT_KINDS:
+                if kind in data:
+                    data[kind] = USER_HOME.sub("~", "".join(data[kind]))
+            if JSON_KIND in data:
+                data[JSON_KIND] = cls._strip_json(data[JSON_KIND])
+            if "evalue" in output:
+                output["evalue"] = USER_HOME.sub("~", output["evalue"])
             if "traceback" in output:
                 output["traceback"] = [USER_HOME.sub("~", line) for line in output["traceback"]]
 
@@ -120,12 +169,26 @@ class NotebookPrivacy:
 
 
 def _write(path: Path, notebook: NotebookDict) -> None:
-    """Écrit le notebook en conservant ses fins de ligne d'origine."""
+    """Écrit le notebook en conservant ses fins de ligne d'origine, de façon atomique.
+
+    Le contenu est écrit dans un fichier temporaire du même dossier (même volume), puis
+    substitué à l'original par ``os.replace`` : une interruption ne laisse jamais un notebook
+    tronqué. En cas d'erreur, le temporaire est supprimé et l'exception propagée.
+    """
     crlf = b"\r\n" in path.read_bytes()[:4000]
     text = nbformat.writes(nbformat.from_dict(notebook))
     if not text.endswith("\n"):
         text += "\n"
-    path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+    content = (text.replace("\n", "\r\n") if crlf else text).encode("utf-8")
+    descriptor, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
