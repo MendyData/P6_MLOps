@@ -198,6 +198,7 @@ class CVResult:
     fold_train_auc: list = field(default_factory=list)  # AUC sur le pli d'entraînement (sur-apprentissage)
     best_iterations: list = field(default_factory=list)  # nombre d'arbres retenu (LightGBM)
     fit_seconds: float = 0.0
+    from_cache: bool = False  # vrai si le résultat est relu dans le cache (src/modeling/cv_cache.py)
 
     def summary(self, y) -> dict:
         """AUC moyenne et écart-type par pli, seuil optimal et métriques OOF à ce seuil."""

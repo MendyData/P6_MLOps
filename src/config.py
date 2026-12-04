@@ -25,6 +25,8 @@ EXTERNAL_DATA_DIR = DATA_DIR / "external"  # données d'autres sources
 MODELS_DIR = PROJ_ROOT / "models"
 REPORTS_DIR = PROJ_ROOT / "reports"
 FIGURES_DIR = REPORTS_DIR / "figures"
+# Résultats des validations croisées déjà calculées (hors Git, effaçable sans risque)
+CV_CACHE_DIR = INTERIM_DATA_DIR / "cv_cache"
 
 # --- Données du projet ----------------------------------------------------
 COMPETITION = "home-credit-default-risk"
