@@ -2,14 +2,17 @@
 
 Chaque run du notebook 03 porte ces tags, pour retrouver les conditions exactes de
 l'expérience : commit git, présence de modifications non commitées dans le code, versions
-de Python et des bibliothèques qui déterminent les résultats.
+de Python et des bibliothèques qui déterminent les résultats, empreinte du code du notebook.
 """
 
+import hashlib
 import platform
 import subprocess
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+
+import nbformat
 
 from src.config import PROJ_ROOT
 
@@ -18,6 +21,7 @@ from src.config import PROJ_ROOT
 TRACKED_CODE_PATHS = ("src", "tests", "scripts", "pyproject.toml", "uv.lock")
 TRACKED_LIBRARIES = ("mlflow", "scikit-learn", "lightgbm", "pandas", "numpy", "shap")
 UNKNOWN = "inconnu"
+GIT_TIMEOUT_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -35,7 +39,8 @@ class RunProvenance:
         status = cls._git(repo_dir, "status", "--porcelain", "--", *TRACKED_CODE_PATHS)
         return cls(
             git_commit=commit or UNKNOWN,
-            code_modified=None if commit is None else bool(status),
+            # Statut illisible : état inconnu, jamais déclaré propre par défaut
+            code_modified=None if commit is None or status is None else bool(status),
             library_versions={"python": platform.python_version(), **cls._library_versions()},
         )
 
@@ -53,11 +58,28 @@ class RunProvenance:
         """Sortie d'une commande git, ou None si git est absent ou le dossier hors dépôt."""
         try:
             completed = subprocess.run(
-                ["git", *args], cwd=repo_dir, capture_output=True, text=True, check=True
+                ["git", *args],
+                cwd=repo_dir,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=GIT_TIMEOUT_SECONDS,
+                check=True,
             )
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
             return None
         return completed.stdout.strip()
+
+    @staticmethod
+    def notebook_fingerprint(notebook: Path) -> str:
+        """Empreinte du code d'un notebook (cellules de code seules, sans les sorties).
+
+        Le notebook n'entre pas dans le statut git, car son exécution le modifie : cette
+        empreinte identifie la version du code réellement exécutée.
+        """
+        cells = nbformat.read(notebook, as_version=4).cells
+        code = "\n\x00\n".join(cell.source for cell in cells if cell.cell_type == "code")
+        return hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
 
     @staticmethod
     def _library_versions() -> dict[str, str]:

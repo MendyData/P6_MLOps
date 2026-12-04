@@ -61,3 +61,33 @@ def test_versions_des_bibliotheques() -> None:
     tags = RunProvenance.collect().tags()
     for name in ("python", "mlflow", "scikit-learn", "lightgbm"):
         assert tags[f"version_{name}"] != "inconnu"
+
+
+def test_statut_git_illisible_donne_etat_inconnu(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Si « git status » échoue, l'état est inconnu : jamais déclaré propre par défaut."""
+    original = RunProvenance._git
+
+    def failing_status(repo_dir: Path, *args: str) -> str | None:
+        return None if args[0] == "status" else original(repo_dir, *args)
+
+    monkeypatch.setattr(RunProvenance, "_git", staticmethod(failing_status))
+    provenance = RunProvenance.collect(repo)
+    assert provenance.code_modified is None
+    assert provenance.tags()["code_non_commite"] == "inconnu"
+
+
+def test_empreinte_du_notebook_ignore_les_sorties(tmp_path: Path) -> None:
+    """L'empreinte change avec le code, pas avec les sorties produites par l'exécution."""
+    import nbformat
+
+    path = tmp_path / "nb.ipynb"
+    cell = nbformat.v4.new_code_cell("x = 1")
+    nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
+    reference = RunProvenance.notebook_fingerprint(path)
+
+    cell.outputs = [nbformat.v4.new_output("stream", name="stdout", text="1")]
+    nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
+    assert RunProvenance.notebook_fingerprint(path) == reference
+
+    nbformat.write(nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("x = 2")]), path)
+    assert RunProvenance.notebook_fingerprint(path) != reference
