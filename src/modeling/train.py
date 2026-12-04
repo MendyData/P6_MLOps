@@ -38,6 +38,10 @@ from src.config import COST_FN, COST_FP, RANDOM_STATE
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)
 
+# Taille de l'échantillon du pli d'entraînement pour l'AUC d'entraînement (coût de calcul),
+# partagée avec le cache de validation croisée (src/modeling/cv_cache.py)
+DEFAULT_TRAIN_AUC_SAMPLE = 50_000
+
 # Colonnes interdites comme variables : la cible (fuite directe) et l'identifiant client
 FORBIDDEN_FEATURES = ("TARGET", "SK_ID_CURR")
 
@@ -321,7 +325,7 @@ def cross_validate_oof(
     y: pd.Series,
     folds: Folds,
     resample: bool = False,
-    train_auc_sample: int = 50_000,
+    train_auc_sample: int = DEFAULT_TRAIN_AUC_SAMPLE,
 ) -> CVResult:
     """Validation croisée : un pipeline neuf par pli, prédictions out-of-fold.
 

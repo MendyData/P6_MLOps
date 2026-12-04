@@ -3,13 +3,15 @@
 Exécution depuis la racine du projet : uv run pytest tests/test_training.py
 """
 
+import inspect
+
 import numpy as np
 import pandas as pd
 import pytest
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from src.modeling import train
+from src.modeling import cv_cache, train
 from src.modeling.train import (
     FORBIDDEN_FEATURES,
     cross_validate_oof,
@@ -146,6 +148,14 @@ def test_entrainement_refuse_la_cible_et_l_identifiant(data, column: str) -> Non
     X, y = data
     with pytest.raises(ValueError, match="interdites"):
         fit_pipeline(pipeline(), X.assign(**{column: y}), y)
+
+
+def test_taille_d_echantillon_auc_entrainement_definie_une_seule_fois() -> None:
+    """Le cache et la validation croisée partagent la même constante, sans valeur recopiée."""
+    assert cv_cache.DEFAULT_TRAIN_AUC_SAMPLE is train.DEFAULT_TRAIN_AUC_SAMPLE
+    for function in (cross_validate_oof, cv_cache.CrossValidationCache.cross_validate):
+        default = inspect.signature(function).parameters["train_auc_sample"].default
+        assert default is train.DEFAULT_TRAIN_AUC_SAMPLE
 
 
 def test_plis_incomplets_leve_une_erreur(data) -> None:
