@@ -1,0 +1,186 @@
+"""Tests du Model Registry : enregistrement idempotent et garde de promotion.
+
+Les tests utilisent un magasin MLflow SQLite temporaire : la base du projet n'est jamais touchée.
+Exécution depuis la racine du projet : uv run pytest tests/test_registry.py
+"""
+
+from pathlib import Path
+
+import mlflow
+import mlflow.pyfunc
+import pytest
+from mlflow import MlflowClient
+
+from src.modeling.registry import (
+    CANDIDATE_ALIAS,
+    CHAMPION_ALIAS,
+    ModelRegistryManager,
+    PromotionGuard,
+    PromotionRefusedError,
+    VersionMetrics,
+)
+
+MODEL_NAME = "modele-de-test"
+
+
+class ConstantModel(mlflow.pyfunc.PythonModel):
+    """Modèle minimal : suffit pour créer une version dans le registre."""
+
+    def predict(self, context, model_input, params=None):
+        """Renvoie une probabilité constante."""
+        return [0.5] * len(model_input)
+
+
+def metrics(
+    version: str = "2",
+    auc: float = 0.78,
+    cost: float = 0.48,
+    data_version: str = "abc",
+) -> VersionMetrics:
+    """Construit des métriques de version pour les tests de la garde."""
+    return VersionMetrics(
+        version=version, holdout_roc_auc=auc, holdout_cost_mean=cost, data_version=data_version
+    )
+
+
+# --- Garde de promotion (sans MLflow) ---------------------------------------
+
+
+def test_guard_accepts_first_champion_with_plausible_auc():
+    assert PromotionGuard().refusals(metrics(), champion=None) == []
+
+
+def test_guard_refuses_suspicious_auc():
+    refusals = PromotionGuard().refusals(metrics(auc=0.83), champion=None)
+    assert len(refusals) == 1 and "0.82" in refusals[0]
+
+
+def test_guard_refuses_cost_regression_against_champion():
+    champion = metrics(version="1", cost=0.47)
+    refusals = PromotionGuard().refusals(metrics(cost=0.48), champion=champion)
+    assert len(refusals) == 1 and "coût" in refusals[0]
+
+
+def test_guard_accepts_equal_or_lower_cost_than_champion():
+    champion = metrics(version="1", cost=0.48)
+    assert PromotionGuard().refusals(metrics(cost=0.48), champion=champion) == []
+    assert PromotionGuard().refusals(metrics(cost=0.40), champion=champion) == []
+
+
+def test_guard_refuses_comparison_on_different_data():
+    champion = metrics(version="1", data_version="autre")
+    refusals = PromotionGuard().refusals(metrics(), champion=champion)
+    assert len(refusals) == 1 and "données" in refusals[0]
+
+
+def test_guard_accepts_same_version_already_champion():
+    # Réexécuter le notebook ne doit pas bloquer la version déjà promue
+    champion = metrics(version="2", data_version="autre", cost=0.10)
+    assert PromotionGuard().refusals(metrics(version="2"), champion=champion) == []
+
+
+# --- Registre (magasin SQLite temporaire) -----------------------------------
+
+
+@pytest.fixture
+def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Magasin MLflow isolé, un run avec un modèle journalisé et le gestionnaire du registre."""
+    uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    mlflow.set_tracking_uri(uri)
+    experiment_id = mlflow.create_experiment("test", artifact_location=(tmp_path / "mlruns").as_uri())
+    with mlflow.start_run(experiment_id=experiment_id) as run:
+        model_info = mlflow.pyfunc.log_model(name="model", python_model=ConstantModel())
+    client = MlflowClient(tracking_uri=uri, registry_uri=uri)
+    yield ModelRegistryManager(client, MODEL_NAME), run.info.run_id, model_info.model_uri, client
+    mlflow.set_tracking_uri(None)
+
+
+def test_register_creates_one_version_with_tags(registry):
+    manager, run_id, model_uri, client = registry
+    version, created = manager.register_run_model(run_id, model_uri, tags={"threshold": "0.4"})
+    assert created
+    assert version.run_id == run_id
+    assert client.get_model_version(MODEL_NAME, version.version).tags["threshold"] == "0.4"
+
+
+def test_register_is_idempotent_for_same_run(registry):
+    manager, run_id, model_uri, client = registry
+    first, _ = manager.register_run_model(run_id, model_uri, tags={})
+    second, created = manager.register_run_model(run_id, model_uri, tags={})
+    assert not created
+    assert second.version == first.version
+    assert len(client.search_model_versions(f"name = '{MODEL_NAME}'")) == 1
+
+
+def test_champion_metrics_is_none_without_champion(registry):
+    manager, run_id, model_uri, _ = registry
+    manager.register_run_model(run_id, model_uri, tags={})
+    assert manager.champion_metrics() is None
+
+
+def test_promote_moves_candidate_to_champion(registry):
+    manager, run_id, model_uri, client = registry
+    tags = {"holdout_roc_auc": "0.79", "holdout_cost_mean": "0.48", "data_version": "abc"}
+    version, _ = manager.register_run_model(run_id, model_uri, tags=tags)
+    manager.mark_candidate(version.version)
+    assert client.get_model_version_by_alias(MODEL_NAME, CANDIDATE_ALIAS).version == version.version
+
+    assert manager.promote(version.version) is None  # pas de champion précédent
+
+    champion = client.get_model_version_by_alias(MODEL_NAME, CHAMPION_ALIAS)
+    assert champion.version == version.version
+    assert champion.tags["validation"] == "valide"
+    assert CANDIDATE_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
+    assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79)
+
+
+def _registered(manager, run_id, model_uri, tags):
+    """Enregistre la version du run de test et renvoie son numéro sous forme de texte."""
+    version, _ = manager.register_run_model(run_id, model_uri, tags=tags)
+    return str(version.version)
+
+
+def test_promote_refuses_version_without_candidate_alias(registry):
+    manager, run_id, model_uri, client = registry
+    tags = {"holdout_roc_auc": "0.79", "holdout_cost_mean": "0.48", "data_version": "abc"}
+    version = _registered(manager, run_id, model_uri, tags)
+    with pytest.raises(PromotionRefusedError, match="candidate"):
+        manager.promote(version)
+    assert CHAMPION_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
+
+
+def test_promote_refuses_suspicious_auc_and_keeps_no_champion(registry):
+    manager, run_id, model_uri, client = registry
+    tags = {"holdout_roc_auc": "0.90", "holdout_cost_mean": "0.30", "data_version": "abc"}
+    version = _registered(manager, run_id, model_uri, tags)
+    manager.mark_candidate(version)
+    with pytest.raises(PromotionRefusedError, match="0.82"):
+        manager.promote(version)
+    model = client.get_registered_model(MODEL_NAME)
+    assert CHAMPION_ALIAS not in model.aliases
+    assert "validation" not in client.get_model_version(MODEL_NAME, version).tags
+
+
+def test_missing_tags_give_explicit_error(registry):
+    manager, run_id, model_uri, _ = registry
+    version = _registered(manager, run_id, model_uri, {"holdout_roc_auc": "0.79"})
+    manager.mark_candidate(version)
+    with pytest.raises(ValueError, match="holdout_cost_mean"):
+        manager.promote(version)
+
+
+def test_version_not_ready_is_not_reused(monkeypatch: pytest.MonkeyPatch, registry):
+    manager, run_id, model_uri, client = registry
+    _registered(manager, run_id, model_uri, {})
+    pending = client.search_model_versions(f"name = '{MODEL_NAME}'")[0]
+    pending._status = "PENDING_REGISTRATION"
+    monkeypatch.setattr(manager.client, "search_model_versions", lambda *args, **kwargs: [pending])
+    with pytest.raises(RuntimeError, match="PENDING_REGISTRATION"):
+        manager.find_version_for_run(run_id)
+
+
+def test_manager_refuses_client_on_another_registry(tmp_path: Path, registry):
+    other = MlflowClient(registry_uri=f"sqlite:///{(tmp_path / 'autre.db').as_posix()}")
+    with pytest.raises(ValueError, match="registre"):
+        ModelRegistryManager(other, MODEL_NAME)

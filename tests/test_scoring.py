@@ -1,0 +1,80 @@
+"""Tests de fonctionnement : coût métier, choix du seuil et enveloppe du modèle servi.
+
+Exécution depuis la racine du projet : uv run pytest
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.dummy import DummyClassifier
+from sklearn.pipeline import Pipeline
+
+from src.modeling.predict import CreditScoringModel
+from src.modeling.train import best_threshold, business_cost, cost_curve, make_preprocessor
+
+
+def test_business_cost_counts_fn_and_fp():
+    # 1 FN (vrai 1 prédit 0) et 2 FP (vrais 0 prédits 1) -> 10 x 1 + 1 x 2 = 12
+    y_true = [1, 1, 0, 0, 0]
+    y_pred = [0, 1, 1, 1, 0]
+    cost = business_cost(y_true, y_pred, cost_fn=10, cost_fp=1)
+    assert (cost["fn"], cost["fp"]) == (1, 2)
+    assert cost["cost_total"] == 12
+    assert cost["cost_mean"] == pytest.approx(12 / 5)
+
+
+def test_cost_curve_matches_business_cost():
+    # La version vectorisée doit donner le même coût que la matrice de confusion
+    rng = np.random.default_rng(0)
+    y_true = rng.integers(0, 2, 500)
+    proba = rng.random(500)
+    curve = cost_curve(y_true, proba, thresholds=np.array([0.2, 0.5, 0.8]))
+    for _, row in curve.iterrows():
+        expected = business_cost(y_true, (proba >= row["threshold"]).astype(int))
+        assert row["cost_total"] == expected["cost_total"]
+
+
+def test_best_threshold_follows_cost_ratio():
+    # Plus un faux négatif coûte cher, plus le seuil optimal est bas
+    rng = np.random.default_rng(1)
+    y_true = rng.integers(0, 2, 2_000)
+    proba = np.clip(0.3 * y_true + rng.random(2_000) * 0.7, 0, 1)
+    low_cost_threshold, _ = best_threshold(y_true, proba, cost_fn=2, cost_fp=1)
+    high_cost_threshold, _ = best_threshold(y_true, proba, cost_fn=20, cost_fp=1)
+    assert high_cost_threshold <= low_cost_threshold
+
+
+@pytest.fixture
+def scoring_model():
+    X = pd.DataFrame({"AMT_CREDIT": [1.0, 2.0, 3.0, 4.0], "NAME_CONTRACT_TYPE": ["Cash", "Cash", "Rev", np.nan]})
+    y = pd.Series([0, 1, 0, 1])
+    pipeline = Pipeline([("pre", make_preprocessor(scale=False, min_frequency=1)),
+                         ("model", DummyClassifier(strategy="prior"))]).fit(X, y)
+    return CreditScoringModel(pipeline, threshold=0.5, feature_dtypes=X.dtypes), X
+
+
+def test_model_applies_threshold(scoring_model):
+    model, X = scoring_model
+    output = model.predict(None, X)
+    assert list(output.columns) == ["probability", "prediction", "threshold"]
+    assert (output["prediction"] == (output["probability"] >= 0.5).astype(int)).all()
+
+
+def test_model_reorders_columns_and_rejects_missing(scoring_model):
+    model, X = scoring_model
+    pd.testing.assert_frame_equal(model.predict(None, X[X.columns[::-1]]), model.predict(None, X))
+    with pytest.raises(ValueError, match="Variables manquantes"):
+        model.predict(None, X.drop(columns="AMT_CREDIT"))
+
+
+def test_model_treats_none_as_missing(scoring_model):
+    # Une requête JSON d'un seul client arrive avec None dans une variable qualitative vide :
+    # le score doit être celui d'une valeur manquante (NaN), comme à l'entraînement.
+    model, X = scoring_model
+    row_nan = X.iloc[[3]]
+    row_none = row_nan.astype(object).where(row_nan.notna(), None)
+    assert row_none["NAME_CONTRACT_TYPE"].iloc[0] is None
+    pd.testing.assert_frame_equal(model.predict(None, row_none), model.predict(None, row_nan))
+    encoded_nan = model.pipeline[:-1].transform(row_nan.astype(model.feature_dtypes))
+    encoded_none = model.pipeline[:-1].transform(row_none.astype(model.feature_dtypes))
+    pd.testing.assert_frame_equal(encoded_none, encoded_nan)

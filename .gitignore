@@ -92,5 +92,22 @@ target/
 # Exclude trained models
 /models/
 
-# exclude data from source control by default
-# /data/
+# exclude data from source control (keep folder structure via .gitkeep)
+/data/**/*
+!/data/**/
+!/data/**/.gitkeep
+
+
+# Identifiants Kaggle
+.kaggle/
+kaggle.json
+
+# Prompt Claude
+contexte.md
+CLAUDE.md
+
+# MLflow : artefacts locaux (mlflow.db est déjà couvert par *.db)
+/mlruns/
+
+# Archives locales (anciens notebooks, ancien suivi MLflow)
+/archive/
