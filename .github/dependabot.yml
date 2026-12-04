@@ -1,0 +1,25 @@
+# Mises à jour proposées par pull request, chacune validée par la CI avant fusion.
+version: 2
+updates:
+  # Actions GitHub : Dependabot met à jour le SHA épinglé et son commentaire de version
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  # Dépendances Python figées dans uv.lock
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      outils-de-developpement:
+        dependency-type: development
+    commit-message:
+      prefix: build
