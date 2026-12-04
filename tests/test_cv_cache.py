@@ -77,8 +77,10 @@ def test_toute_modification_invalide_le_cache(
         "reechantillonnage": lambda: cache.cross_validate(pipeline(), X, y, folds, resample=True),
         "donnees": lambda: cache.cross_validate(pipeline(), X.assign(a=X["a"] * 2), y, folds),
         "plis": lambda: cache.cross_validate(pipeline(), X, y, make_folds(y, n_splits=4)),
-        "graine": lambda: (monkeypatch.setattr(cv_cache, "RANDOM_STATE", 7),
-                           cache.cross_validate(pipeline(), X, y, folds))[1],
+        "graine": lambda: (
+            monkeypatch.setattr(cv_cache, "RANDOM_STATE", 7),
+            cache.cross_validate(pipeline(), X, y, folds),
+        )[1],
     }
     result = variants[change]()
     assert len(counter) == 2

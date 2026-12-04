@@ -165,15 +165,22 @@ def bureau_features(bureau: pd.DataFrame, bureau_balance: pd.DataFrame) -> pd.Da
     décision, donc indisponible au moment de celle-ci.
     """
     bureau = bureau[bureau["DAYS_CREDIT_UPDATE"] <= 0]
-    agg = bureau.assign(is_active=bureau["CREDIT_ACTIVE"].eq("Active")).groupby("SK_ID_CURR").agg(
-        BUREAU_COUNT=("SK_ID_BUREAU", "size"),
-        BUREAU_ACTIVE_SHARE=("is_active", "mean"),
+    agg = (
+        bureau.assign(is_active=bureau["CREDIT_ACTIVE"].eq("Active"))
+        .groupby("SK_ID_CURR")
+        .agg(
+            BUREAU_COUNT=("SK_ID_BUREAU", "size"),
+            BUREAU_ACTIVE_SHARE=("is_active", "mean"),
+        )
     )
 
     # Détention par type de crédit
     holds = (
         bureau[bureau["CREDIT_TYPE"].isin(BUREAU_CREDIT_TYPES)]
-        .groupby(["SK_ID_CURR", "CREDIT_TYPE"]).size().unstack(fill_value=0).gt(0)
+        .groupby(["SK_ID_CURR", "CREDIT_TYPE"])
+        .size()
+        .unstack(fill_value=0)
+        .gt(0)
         # Toutes les colonnes de type, même absentes du lot : schéma stable pour le modèle servi
         .reindex(columns=list(BUREAU_CREDIT_TYPES), fill_value=False)
         .astype("int64")
@@ -187,7 +194,9 @@ def bureau_features(bureau: pd.DataFrame, bureau_balance: pd.DataFrame) -> pd.Da
         agg = agg.join(_bureau_status_aggregates(subset, prefix), how="left")
     # Retard, montant en retard et dette restante d'un crédit clôturé sont nuls par
     # construction (01, 8.1) : ces colonnes n'apportent rien et sont retirées.
-    agg = agg.drop(columns=["CLOSED_DAY_OVERDUE_MAX", "CLOSED_OVERDUE_SUM", "CLOSED_DEBT_SUM", "CLOSED_DEBT_RATIO"])
+    agg = agg.drop(
+        columns=["CLOSED_DAY_OVERDUE_MAX", "CLOSED_OVERDUE_SUM", "CLOSED_DEBT_SUM", "CLOSED_DEBT_RATIO"]
+    )
 
     # Historique mensuel
     bb = bureau_balance.merge(
@@ -196,10 +205,14 @@ def bureau_features(bureau: pd.DataFrame, bureau_balance: pd.DataFrame) -> pd.Da
     is_late = bb["STATUS"].isin(LATE_STATUSES)
     # Pire statut : 0 si aucun retard, sinon le niveau de retard le plus élevé
     late_level = bb["STATUS"].where(is_late, "0").astype("int64")
-    bb_agg = bb.assign(is_late=is_late, late_level=late_level).groupby("SK_ID_CURR").agg(
-        BB_MONTHS_COUNT=("MONTHS_BALANCE", "size"),
-        BB_LATE_SHARE=("is_late", "mean"),
-        BB_WORST_STATUS=("late_level", "max"),
+    bb_agg = (
+        bb.assign(is_late=is_late, late_level=late_level)
+        .groupby("SK_ID_CURR")
+        .agg(
+            BB_MONTHS_COUNT=("MONTHS_BALANCE", "size"),
+            BB_LATE_SHARE=("is_late", "mean"),
+            BB_WORST_STATUS=("late_level", "max"),
+        )
     )
     agg = agg.join(bb_agg, how="left")
 
@@ -236,13 +249,15 @@ def previous_features(previous: pd.DataFrame) -> pd.DataFrame:
     prev[days_cols] = prev[days_cols].replace(DAYS_SENTINEL, np.nan)
 
     status = prev["NAME_CONTRACT_STATUS"]
-    agg = prev.assign(
-        is_approved=status.eq("Approved"), is_refused=status.eq("Refused")
-    ).groupby("SK_ID_CURR").agg(
-        PREV_COUNT=("SK_ID_PREV", "size"),
-        PREV_APPROVED_SHARE=("is_approved", "mean"),
-        PREV_REFUSED_SHARE=("is_refused", "mean"),
-        PREV_DAYS_DECISION_LAST=("DAYS_DECISION", "max"),
+    agg = (
+        prev.assign(is_approved=status.eq("Approved"), is_refused=status.eq("Refused"))
+        .groupby("SK_ID_CURR")
+        .agg(
+            PREV_COUNT=("SK_ID_PREV", "size"),
+            PREV_APPROVED_SHARE=("is_approved", "mean"),
+            PREV_REFUSED_SHARE=("is_refused", "mean"),
+            PREV_DAYS_DECISION_LAST=("DAYS_DECISION", "max"),
+        )
     )
     agg["PREV_DAYS_DECISION_LAST"] = -agg["PREV_DAYS_DECISION_LAST"]
 
@@ -272,9 +287,9 @@ def previous_features(previous: pd.DataFrame) -> pd.DataFrame:
 
     # Demandes refusées
     agg = agg.join(
-        prev[status == "Refused"].groupby("SK_ID_CURR").agg(
-            REFUSED_AMT_APPLICATION_MEAN=("AMT_APPLICATION", "mean")
-        ),
+        prev[status == "Refused"]
+        .groupby("SK_ID_CURR")
+        .agg(REFUSED_AMT_APPLICATION_MEAN=("AMT_APPLICATION", "mean")),
         how="left",
     )
     return agg
@@ -303,13 +318,17 @@ def instalment_status(installments: pd.DataFrame) -> pd.DataFrame:
     - a_temps       : payée intégralement, au plus tard à la date d'échéance.
     """
     key = ["SK_ID_PREV", "NUM_INSTALMENT_VERSION", "NUM_INSTALMENT_NUMBER"]
-    per_inst = installments.groupby(key).agg(
-        SK_ID_CURR=("SK_ID_CURR", "first"),
-        due_day=("DAYS_INSTALMENT", "first"),
-        due=("AMT_INSTALMENT", "first"),
-        paid=("AMT_PAYMENT", "sum"),  # sum ignore les NaN : 0 si aucun paiement
-        pay_day=("DAYS_ENTRY_PAYMENT", "max"),
-    ).reset_index(drop=True)
+    per_inst = (
+        installments.groupby(key)
+        .agg(
+            SK_ID_CURR=("SK_ID_CURR", "first"),
+            due_day=("DAYS_INSTALMENT", "first"),
+            due=("AMT_INSTALMENT", "first"),
+            paid=("AMT_PAYMENT", "sum"),  # sum ignore les NaN : 0 si aucun paiement
+            pay_day=("DAYS_ENTRY_PAYMENT", "max"),
+        )
+        .reset_index(drop=True)
+    )
 
     conditions = [
         per_inst["due_day"] >= 0,
@@ -381,10 +400,14 @@ def pos_cash_features(pos: pd.DataFrame) -> pd.DataFrame:
     - POS_REMAINING_INSTALMENTS : somme, sur les prêts, des échéances restantes au mois
       le plus récent de chaque prêt (CNT_INSTALMENT_FUTURE)
     """
-    agg = pos.assign(is_late=pos["SK_DPD"].gt(0)).groupby("SK_ID_CURR").agg(
-        POS_MONTHS_COUNT=("MONTHS_BALANCE", "size"),
-        POS_LATE_SHARE=("is_late", "mean"),
-        POS_DPD_MAX=("SK_DPD", "max"),
+    agg = (
+        pos.assign(is_late=pos["SK_DPD"].gt(0))
+        .groupby("SK_ID_CURR")
+        .agg(
+            POS_MONTHS_COUNT=("MONTHS_BALANCE", "size"),
+            POS_LATE_SHARE=("is_late", "mean"),
+            POS_DPD_MAX=("SK_DPD", "max"),
+        )
     )
     latest = pos.sort_values(["SK_ID_PREV", "MONTHS_BALANCE"]).groupby("SK_ID_PREV").tail(1)
     agg["POS_REMAINING_INSTALMENTS"] = latest.groupby("SK_ID_CURR")["CNT_INSTALMENT_FUTURE"].sum(min_count=1)
@@ -400,11 +423,15 @@ def credit_card_features(cards: pd.DataFrame) -> pd.DataFrame:
     - CC_LIMIT_MAX : plafond maximal accordé
     """
     utilisation = _safe_ratio(cards["AMT_BALANCE"], cards["AMT_CREDIT_LIMIT_ACTUAL"])
-    return cards.assign(utilisation=utilisation).groupby("SK_ID_CURR").agg(
-        CC_MONTHS_COUNT=("MONTHS_BALANCE", "size"),
-        CC_UTILISATION_MEAN=("utilisation", "mean"),
-        CC_UTILISATION_MAX=("utilisation", "max"),
-        CC_LIMIT_MAX=("AMT_CREDIT_LIMIT_ACTUAL", "max"),
+    return (
+        cards.assign(utilisation=utilisation)
+        .groupby("SK_ID_CURR")
+        .agg(
+            CC_MONTHS_COUNT=("MONTHS_BALANCE", "size"),
+            CC_UTILISATION_MEAN=("utilisation", "mean"),
+            CC_UTILISATION_MAX=("utilisation", "max"),
+            CC_LIMIT_MAX=("AMT_CREDIT_LIMIT_ACTUAL", "max"),
+        )
     )
 
 

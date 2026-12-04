@@ -64,7 +64,6 @@ HOLDOUT_SIZE = 0.2  # part de application_train mise de côté pour l'évaluatio
 QUICK_RUN_TRAIN_FRACTION = 0.2  # part du développement utilisée par l'exécution de contrôle
 
 
-
 def read_cost(environ: Mapping[str, str], name: str, default: float) -> float:
     """Coût métier lu dans l'environnement : un nombre fini strictement positif.
 

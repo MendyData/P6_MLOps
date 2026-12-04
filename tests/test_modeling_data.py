@@ -46,7 +46,9 @@ def test_quick_run_keeps_historical_training_sample(processed_dir: Path):
     # Comportement constant : même échantillon d'apprentissage qu'avant la garde
     full = pd.read_parquet(processed_dir / "train.parquet")
     data = ModelingDataLoader(processed_dir, quick_run=True).load()
-    pd.testing.assert_frame_equal(data.train, full.sample(frac=QUICK_RUN_TRAIN_FRACTION, random_state=RANDOM_STATE))
+    pd.testing.assert_frame_equal(
+        data.train, full.sample(frac=QUICK_RUN_TRAIN_FRACTION, random_state=RANDOM_STATE)
+    )
 
 
 def test_quick_run_evaluation_has_holdout_proportion_and_is_stratified(processed_dir: Path):

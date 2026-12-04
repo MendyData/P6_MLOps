@@ -20,10 +20,7 @@ def code_cell(text: str, tags: list[str] | None = None) -> dict:
     return cell
 
 
-TOP_INCOMES = (
-    "        SK_ID_CURR  TARGET  AMT_INCOME_TOTAL\n"
-    "10196       114967       1  117,000,000.0000\n"
-)
+TOP_INCOMES = "        SK_ID_CURR  TARGET  AMT_INCOME_TOTAL\n10196       114967       1  117,000,000.0000\n"
 INDEXED_BY_CLIENT = "            revenu_brut\nSK_ID_CURR             \n114967      117000000.0\n"
 AGGREGATE = (
     "Clients distincts (SK_ID_CURR) : 246,008\n"

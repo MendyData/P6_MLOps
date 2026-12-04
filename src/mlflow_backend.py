@@ -236,12 +236,14 @@ def initialize_schema(uri: BackendStoreUri) -> bool:
     print(f"Backend MLflow : {uri.masked}")
     try:
         report = SchemaInitializer(uri).initialize()
-    except Exception as error:  # noqa: BLE001  tout échec est rapporté, sans le secret
+    except Exception as error:
         # Jamais de traceback : les arguments des appels peuvent contenir l'URI.
         print(f"ERREUR ({type(error).__name__}) : {uri.redact(str(error))}", file=sys.stderr)
         return False
     state = "créé" if report.created else "déjà présent"
-    print(f"Schéma {state} : {report.tables_before} -> {report.tables_after} tables, révision {report.revision}")
+    print(
+        f"Schéma {state} : {report.tables_before} -> {report.tables_after} tables, révision {report.revision}"
+    )
     return True
 
 

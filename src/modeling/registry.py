@@ -175,9 +175,7 @@ class ModelRegistryManager:
         Lève une erreur si cette version n'est pas prête (enregistrement interrompu) : la
         réutiliser ferait échouer le chargement à chaque réexécution.
         """
-        versions = self.client.search_model_versions(
-            f"name = '{self.model_name}' and run_id = '{run_id}'"
-        )
+        versions = self.client.search_model_versions(f"name = '{self.model_name}' and run_id = '{run_id}'")
         if not versions:
             return None
         version = min(versions, key=lambda v: int(v.version))
@@ -220,9 +218,7 @@ class ModelRegistryManager:
         """Atteste que les contrôles du serving sont passés pour cette version."""
         self.client.set_model_version_tag(self.model_name, str(version), SERVING_CHECKED_TAG, "true")
 
-    def promote(
-        self, version: str, guard: PromotionGuard = PromotionGuard()
-    ) -> VersionMetrics | None:
+    def promote(self, version: str, guard: PromotionGuard = PromotionGuard()) -> VersionMetrics | None:
         """Fait de la version candidate le champion validé, si la garde l'autorise.
 
         Renvoie les mesures du champion précédent (None s'il n'y en avait pas). Le tag de

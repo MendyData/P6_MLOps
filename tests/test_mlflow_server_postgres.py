@@ -49,7 +49,9 @@ def server() -> str:
     uri = BackendStoreUri.from_environ({"MLFLOW_BACKEND_STORE_URI": os.environ[TEST_URI_VARIABLE]})
     SchemaInitializer(uri).initialize()
     launcher = ServerLauncher(uri, tracking_uri=TEST_TRACKING_URI)
-    process = subprocess.Popen(launcher.command(), env=launcher.environment(os.environ), cwd=MLFLOW_ARTIFACTS_DIR.parent)
+    process = subprocess.Popen(
+        launcher.command(), env=launcher.environment(os.environ), cwd=MLFLOW_ARTIFACTS_DIR.parent
+    )
     try:
         wait_for_health(TEST_TRACKING_URI, process, STARTUP_TIMEOUT_SECONDS)
         yield TEST_TRACKING_URI

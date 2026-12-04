@@ -43,8 +43,16 @@ from src.modeling.train import CVResult, cross_validate_oof
 
 DEFAULT_TRAIN_AUC_SAMPLE = 50_000  # même valeur par défaut que cross_validate_oof
 # Erreurs d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions
-UNREADABLE_CACHE_ERRORS = (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError,
-                           ModuleNotFoundError, ValueError, TypeError)
+UNREADABLE_CACHE_ERRORS = (
+    OSError,
+    EOFError,
+    pickle.UnpicklingError,
+    AttributeError,
+    ImportError,
+    ModuleNotFoundError,
+    ValueError,
+    TypeError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +78,9 @@ class CrossValidationCache:
         cached = self._read(path)
         if cached is not None:
             return replace(cached, from_cache=True)
-        result = cross_validate_oof(pipeline, X, y, folds, resample=resample, train_auc_sample=train_auc_sample)
+        result = cross_validate_oof(
+            pipeline, X, y, folds, resample=resample, train_auc_sample=train_auc_sample
+        )
         self._write(path, result)
         return result
 
@@ -91,8 +101,16 @@ class CrossValidationCache:
             joblib.hash(folds),
             repr((resample, train_auc_sample, RANDOM_STATE)),
             hashlib.sha256(inspect.getsource(train).encode("utf-8")).hexdigest(),
-            repr((platform.python_version(), sklearn.__version__, lightgbm.__version__,
-                  np.__version__, pd.__version__, joblib.__version__)),
+            repr(
+                (
+                    platform.python_version(),
+                    sklearn.__version__,
+                    lightgbm.__version__,
+                    np.__version__,
+                    pd.__version__,
+                    joblib.__version__,
+                )
+            ),
         ]
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:32]
 

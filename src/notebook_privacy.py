@@ -73,7 +73,8 @@ class NotebookPrivacy:
     def cells_with_local_paths(cls, notebook: dict) -> list[int]:
         """Positions des cellules dont une sortie contient un chemin du dossier personnel."""
         return [
-            i for i, cell in enumerate(notebook["cells"])
+            i
+            for i, cell in enumerate(notebook["cells"])
             if cell.get("cell_type") == "code"
             and any(USER_HOME.search(cls.output_text(output)) for output in cell.get("outputs", []))
         ]

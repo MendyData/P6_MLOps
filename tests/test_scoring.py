@@ -52,10 +52,16 @@ def test_best_threshold_follows_cost_ratio():
 
 @pytest.fixture
 def scoring_model():
-    X = pd.DataFrame({"AMT_CREDIT": [1.0, 2.0, 3.0, 4.0], "NAME_CONTRACT_TYPE": ["Cash", "Cash", "Rev", np.nan]})
+    X = pd.DataFrame(
+        {"AMT_CREDIT": [1.0, 2.0, 3.0, 4.0], "NAME_CONTRACT_TYPE": ["Cash", "Cash", "Rev", np.nan]}
+    )
     y = pd.Series([0, 1, 0, 1])
-    pipeline = Pipeline([("pre", make_preprocessor(scale=False, min_frequency=1)),
-                         ("model", DummyClassifier(strategy="prior"))]).fit(X, y)
+    pipeline = Pipeline(
+        [
+            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("model", DummyClassifier(strategy="prior")),
+        ]
+    ).fit(X, y)
     return CreditScoringModel(pipeline, threshold=0.5, feature_dtypes=X.dtypes), X
 
 

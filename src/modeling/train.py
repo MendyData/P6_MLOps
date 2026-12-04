@@ -48,12 +48,19 @@ def business_cost(y_true, y_pred, cost_fn: float = COST_FN, cost_fp: float = COS
     """
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
     total = cost_fn * fn + cost_fp * fp
-    return {"cost_total": float(total), "cost_mean": float(total / len(y_true)),
-            "fn": int(fn), "fp": int(fp), "tn": int(tn), "tp": int(tp)}
+    return {
+        "cost_total": float(total),
+        "cost_mean": float(total / len(y_true)),
+        "fn": int(fn),
+        "fp": int(fp),
+        "tn": int(tn),
+        "tp": int(tp),
+    }
 
 
-def cost_curve(y_true, proba, thresholds=THRESHOLDS, cost_fn: float = COST_FN,
-               cost_fp: float = COST_FP) -> pd.DataFrame:
+def cost_curve(
+    y_true, proba, thresholds=THRESHOLDS, cost_fn: float = COST_FN, cost_fp: float = COST_FP
+) -> pd.DataFrame:
     """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn)."""
     y_true = np.asarray(y_true)
     proba = np.asarray(proba)
@@ -62,8 +69,9 @@ def cost_curve(y_true, proba, thresholds=THRESHOLDS, cost_fn: float = COST_FN,
     fn = np.searchsorted(np.sort(pos), thresholds, side="left")
     fp = len(neg) - np.searchsorted(np.sort(neg), thresholds, side="left")
     total = cost_fn * fn + cost_fp * fp
-    return pd.DataFrame({"threshold": thresholds, "fn": fn, "fp": fp,
-                         "cost_total": total, "cost_mean": total / len(y_true)})
+    return pd.DataFrame(
+        {"threshold": thresholds, "fn": fn, "fp": fp, "cost_total": total, "cost_mean": total / len(y_true)}
+    )
 
 
 def best_threshold(y_true, proba, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> tuple[float, float]:
@@ -132,8 +140,12 @@ def make_preprocessor(scale: bool, min_frequency: int = 100) -> ColumnTransforme
     """
     categorical = make_pipeline(
         SimpleImputer(strategy="constant", fill_value="Manquant"),
-        OneHotEncoder(min_frequency=min_frequency, handle_unknown="infrequent_if_exist",
-                      sparse_output=False, feature_name_combiner=_one_hot_name),
+        OneHotEncoder(
+            min_frequency=min_frequency,
+            handle_unknown="infrequent_if_exist",
+            sparse_output=False,
+            feature_name_combiner=_one_hot_name,
+        ),
     )
     if scale:
         numeric = make_pipeline(SimpleImputer(strategy="median", add_indicator=True), StandardScaler())
@@ -152,8 +164,9 @@ def make_preprocessor(scale: bool, min_frequency: int = 100) -> ColumnTransforme
 # ---------------------------------------------------------------------------
 # Entraînement d'un pipeline, avec arrêt anticipé pour LightGBM
 # ---------------------------------------------------------------------------
-def fit_pipeline(pipeline: Pipeline, X: pd.DataFrame, y: pd.Series,
-                 early_stopping_rounds: int = 200) -> Pipeline:
+def fit_pipeline(
+    pipeline: Pipeline, X: pd.DataFrame, y: pd.Series, early_stopping_rounds: int = 200
+) -> Pipeline:
     """Entraîne le pipeline. Pour LightGBM, arrêt anticipé sur 10 % des données d'entraînement.
 
     L'échantillon d'arrêt anticipé est tiré dans les données d'entraînement reçues (donc
@@ -169,7 +182,8 @@ def fit_pipeline(pipeline: Pipeline, X: pd.DataFrame, y: pd.Series,
     )
     preprocessing = pipeline[:-1].fit(X_fit, y_fit)
     model.fit(
-        preprocessing.transform(X_fit), y_fit,
+        preprocessing.transform(X_fit),
+        y_fit,
         eval_X=preprocessing.transform(X_stop),
         eval_y=y_stop,
         eval_metric="auc",
@@ -178,7 +192,9 @@ def fit_pipeline(pipeline: Pipeline, X: pd.DataFrame, y: pd.Series,
     return pipeline
 
 
-def undersample(X: pd.DataFrame, y: pd.Series, random_state: int = RANDOM_STATE) -> tuple[pd.DataFrame, pd.Series]:
+def undersample(
+    X: pd.DataFrame, y: pd.Series, random_state: int = RANDOM_STATE
+) -> tuple[pd.DataFrame, pd.Series]:
     """Sous-échantillonnage aléatoire de la classe majoritaire jusqu'à l'équilibre 1:1.
 
     À n'appeler que sur des données d'entraînement (pli d'entraînement), jamais sur la validation.
@@ -203,8 +219,8 @@ def make_folds(y: pd.Series, n_splits: int = 5) -> list[tuple[np.ndarray, np.nda
 class CVResult:
     """Résultats d'une validation croisée."""
 
-    oof: np.ndarray                      # probabilité out-of-fold de chaque demande du train
-    fold_auc: list = field(default_factory=list)        # AUC de validation par pli
+    oof: np.ndarray  # probabilité out-of-fold de chaque demande du train
+    fold_auc: list = field(default_factory=list)  # AUC de validation par pli
     fold_train_auc: list = field(default_factory=list)  # AUC sur le pli d'entraînement (sur-apprentissage)
     best_iterations: list = field(default_factory=list)  # nombre d'arbres retenu (LightGBM)
     fit_seconds: float = 0.0
@@ -214,19 +230,27 @@ class CVResult:
         """AUC moyenne et écart-type par pli, seuil optimal et métriques OOF à ce seuil."""
         threshold, _ = best_threshold(y, self.oof)
         metrics = evaluate(y, self.oof, threshold)
-        metrics.update({
-            "cv_auc_mean": float(np.mean(self.fold_auc)),
-            "cv_auc_std": float(np.std(self.fold_auc)),
-            "train_auc_mean": float(np.mean(self.fold_train_auc)),
-            "fit_seconds": self.fit_seconds,
-        })
+        metrics.update(
+            {
+                "cv_auc_mean": float(np.mean(self.fold_auc)),
+                "cv_auc_std": float(np.std(self.fold_auc)),
+                "train_auc_mean": float(np.mean(self.fold_train_auc)),
+                "fit_seconds": self.fit_seconds,
+            }
+        )
         if self.best_iterations:
             metrics["best_iteration_mean"] = float(np.mean(self.best_iterations))
         return metrics
 
 
-def cross_validate_oof(pipeline: Pipeline, X: pd.DataFrame, y: pd.Series, folds,
-                       resample: bool = False, train_auc_sample: int = 50_000) -> CVResult:
+def cross_validate_oof(
+    pipeline: Pipeline,
+    X: pd.DataFrame,
+    y: pd.Series,
+    folds,
+    resample: bool = False,
+    train_auc_sample: int = 50_000,
+) -> CVResult:
     """Validation croisée : un pipeline neuf par pli, prédictions out-of-fold.
 
     - `resample` : sous-échantillonnage appliqué au seul pli d'entraînement ;
@@ -245,7 +269,9 @@ def cross_validate_oof(pipeline: Pipeline, X: pd.DataFrame, y: pd.Series, folds,
         result.fold_auc.append(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx]))
 
         sample = X_tr.sample(min(train_auc_sample, len(X_tr)), random_state=RANDOM_STATE)
-        result.fold_train_auc.append(roc_auc_score(y_tr.loc[sample.index], fitted.predict_proba(sample)[:, 1]))
+        result.fold_train_auc.append(
+            roc_auc_score(y_tr.loc[sample.index], fitted.predict_proba(sample)[:, 1])
+        )
         if isinstance(fitted[-1], lgb.LGBMClassifier):
             result.best_iterations.append(fitted[-1].best_iteration_)
     result.fit_seconds = time.perf_counter() - start
