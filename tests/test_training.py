@@ -158,6 +158,22 @@ def test_taille_d_echantillon_auc_entrainement_definie_une_seule_fois() -> None:
         assert default is train.DEFAULT_TRAIN_AUC_SAMPLE
 
 
+def test_auc_entrainement_avec_index_duplique(data) -> None:
+    """Index dupliqué : l'échantillon de l'AUC d'entraînement est tiré par position, pas par étiquette.
+
+    Un alignement par étiquette renverrait plusieurs cibles par ligne échantillonnée.
+    """
+    X, y = data
+    duplicated = np.repeat(np.arange(len(X) // 2), 2)
+    X_dup, y_dup = X.set_axis(duplicated), y.set_axis(duplicated)
+    folds = make_folds(y_dup, n_splits=3)
+    result = cross_validate_oof(pipeline(), X_dup, y_dup, folds, train_auc_sample=100)
+    reference = cross_validate_oof(pipeline(), X, y, folds, train_auc_sample=100)
+    # Même tirage par position : l'index n'a aucune influence sur les résultats
+    assert result.fold_train_auc == reference.fold_train_auc
+    np.testing.assert_array_equal(result.oof, reference.oof)
+
+
 def test_plis_incomplets_leve_une_erreur(data) -> None:
     """Des plis qui ne couvrent pas toutes les demandes laissent des OOF NaN : erreur explicite."""
     X, y = data

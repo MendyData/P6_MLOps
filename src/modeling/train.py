@@ -346,9 +346,13 @@ def cross_validate_oof(
         result.oof[valid_idx] = fitted.predict_proba(X.iloc[valid_idx])[:, 1]
         result.fold_auc.append(float(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx])))
 
-        sample = X_tr.sample(min(train_auc_sample, len(X_tr)), random_state=RANDOM_STATE)
+        # Échantillon tiré par position (et non par étiquette d'index, ambiguë si l'index est
+        # dupliqué) ; même générateur et même graine que DataFrame.sample, donc même tirage
+        positions = np.random.RandomState(RANDOM_STATE).choice(
+            len(X_tr), size=min(train_auc_sample, len(X_tr)), replace=False
+        )
         result.fold_train_auc.append(
-            float(roc_auc_score(y_tr.loc[sample.index], fitted.predict_proba(sample)[:, 1]))
+            float(roc_auc_score(y_tr.iloc[positions], fitted.predict_proba(X_tr.iloc[positions])[:, 1]))
         )
         if isinstance(fitted[-1], lgb.LGBMClassifier):
             result.best_iterations.append(int(fitted[-1].best_iteration_))
