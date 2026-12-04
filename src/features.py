@@ -174,6 +174,8 @@ def bureau_features(bureau: pd.DataFrame, bureau_balance: pd.DataFrame) -> pd.Da
     holds = (
         bureau[bureau["CREDIT_TYPE"].isin(BUREAU_CREDIT_TYPES)]
         .groupby(["SK_ID_CURR", "CREDIT_TYPE"]).size().unstack(fill_value=0).gt(0)
+        # Toutes les colonnes de type, même absentes du lot : schéma stable pour le modèle servi
+        .reindex(columns=list(BUREAU_CREDIT_TYPES), fill_value=False)
         .astype("int64")
         .rename(columns=lambda t: f"BUREAU_HAS_{BUREAU_CREDIT_TYPES[t]}")
     )
