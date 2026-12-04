@@ -8,16 +8,24 @@ Clé du cache (empreinte SHA-256 de l'ensemble) :
 - le pipeline non ajusté, avec tous ses hyperparamètres ;
 - les données X et y, et les plis ;
 - les options de la validation (rééchantillonnage, échantillon de l'AUC d'entraînement) ;
+- la graine RANDOM_STATE (arrêt anticipé, sous-échantillonnage, AUC d'entraînement) ;
 - le code source de src/modeling/train.py ;
-- les versions de scikit-learn, LightGBM, numpy et pandas.
+- les versions de Python, scikit-learn, LightGBM, numpy et pandas.
 
 Toute modification de l'un de ces éléments produit une nouvelle clé : un résultat périmé ne
-peut pas être relu. Effacer le dossier du cache force un recalcul complet.
+peut pas être relu. Limite : un estimateur sans graine (random_state=None) serait figé sur
+son premier tirage ; tous les modèles du projet ont une graine. Effacer le dossier du cache
+force un recalcul complet. Le dossier ne doit contenir que des fichiers produits localement :
+leur relecture désérialise des objets Python (pickle).
 """
 
 import hashlib
 import inspect
+import logging
 import os
+import pickle
+import platform
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -29,11 +37,16 @@ import sklearn
 from sklearn.base import clone
 from sklearn.pipeline import Pipeline
 
-from src.config import CV_CACHE_DIR
+from src.config import CV_CACHE_DIR, RANDOM_STATE
 from src.modeling import train
 from src.modeling.train import CVResult, cross_validate_oof
 
 DEFAULT_TRAIN_AUC_SAMPLE = 50_000  # même valeur par défaut que cross_validate_oof
+# Erreurs d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions
+UNREADABLE_CACHE_ERRORS = (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError,
+                           ModuleNotFoundError, ValueError, TypeError)
+
+logger = logging.getLogger(__name__)
 
 
 class CrossValidationCache:
@@ -76,26 +89,41 @@ class CrossValidationCache:
             joblib.hash(X),
             joblib.hash(y),
             joblib.hash(folds),
-            repr((resample, train_auc_sample)),
+            repr((resample, train_auc_sample, RANDOM_STATE)),
             hashlib.sha256(inspect.getsource(train).encode("utf-8")).hexdigest(),
-            repr((sklearn.__version__, lightgbm.__version__, np.__version__, pd.__version__)),
+            repr((platform.python_version(), sklearn.__version__, lightgbm.__version__,
+                  np.__version__, pd.__version__, joblib.__version__)),
         ]
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:32]
 
     @staticmethod
     def _read(path: Path) -> CVResult | None:
-        """Résultat enregistré, ou None s'il est absent ou illisible (arrêt pendant l'écriture)."""
+        """Résultat enregistré, ou None s'il est absent ou illisible : il sera alors recalculé."""
         if not path.exists():
             return None
         try:
             result = joblib.load(path)
-        except Exception:  # noqa: BLE001  fichier tronqué ou corrompu : il sera recalculé
+        except UNREADABLE_CACHE_ERRORS as error:
+            # Signalé : un recalcul peut coûter de quelques minutes à près de deux heures
+            logger.warning("Cache illisible, recalcul de la validation croisée : %s (%s)", path.name, error)
             return None
-        return result if isinstance(result, CVResult) else None
+        if not isinstance(result, CVResult):
+            logger.warning("Cache d'un type inattendu, recalcul : %s", path.name)
+            return None
+        return result
 
     def _write(self, path: Path, result: CVResult) -> None:
-        """Enregistre le résultat ; l'écriture passe par un fichier temporaire puis un renommage."""
+        """Enregistre le résultat ; l'écriture passe par un fichier temporaire unique puis un renommage.
+
+        Le nom temporaire est propre à chaque écriture : deux noyaux qui calculent la même clé
+        ne se gênent pas, et le renommage final est atomique.
+        """
         self._directory.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        joblib.dump(result, temporary)
-        os.replace(temporary, path)
+        descriptor, temporary = tempfile.mkstemp(dir=self._directory, prefix=f"{path.stem}.", suffix=".tmp")
+        os.close(descriptor)
+        try:
+            joblib.dump(result, temporary)
+            os.replace(temporary, path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise

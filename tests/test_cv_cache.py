@@ -62,10 +62,12 @@ def test_second_appel_relu_sans_calcul(tmp_path: Path, data, counter: list[int])
 
 @pytest.mark.parametrize(
     "change",
-    ["hyperparametre", "reechantillonnage", "donnees", "plis"],
+    ["hyperparametre", "reechantillonnage", "donnees", "plis", "graine"],
 )
-def test_toute_modification_invalide_le_cache(tmp_path: Path, data, counter: list[int], change: str) -> None:
-    """Un hyperparamètre, l'option de rééchantillonnage, les données ou les plis : nouveau calcul."""
+def test_toute_modification_invalide_le_cache(
+    tmp_path: Path, data, counter: list[int], change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hyperparamètre, rééchantillonnage, données, plis ou graine aléatoire : nouveau calcul."""
     X, y = data
     folds = make_folds(y, n_splits=3)
     cache = CrossValidationCache(tmp_path)
@@ -75,14 +77,18 @@ def test_toute_modification_invalide_le_cache(tmp_path: Path, data, counter: lis
         "reechantillonnage": lambda: cache.cross_validate(pipeline(), X, y, folds, resample=True),
         "donnees": lambda: cache.cross_validate(pipeline(), X.assign(a=X["a"] * 2), y, folds),
         "plis": lambda: cache.cross_validate(pipeline(), X, y, make_folds(y, n_splits=4)),
+        "graine": lambda: (monkeypatch.setattr(cv_cache, "RANDOM_STATE", 7),
+                           cache.cross_validate(pipeline(), X, y, folds))[1],
     }
     result = variants[change]()
     assert len(counter) == 2
     assert not result.from_cache
 
 
-def test_fichier_corrompu_recalcule(tmp_path: Path, data, counter: list[int]) -> None:
-    """Un fichier de cache illisible (arrêt brutal) est ignoré et remplacé, jamais propagé."""
+def test_fichier_corrompu_recalcule(
+    tmp_path: Path, data, counter: list[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Un fichier de cache illisible est signalé, ignoré et remplacé, jamais propagé."""
     X, y = data
     folds = make_folds(y, n_splits=3)
     cache = CrossValidationCache(tmp_path)
@@ -92,3 +98,5 @@ def test_fichier_corrompu_recalcule(tmp_path: Path, data, counter: list[int]) ->
     result = cache.cross_validate(pipeline(), X, y, folds)
     assert len(counter) == 2
     assert not result.from_cache
+    assert "Cache illisible" in caplog.text
+    assert not list(tmp_path.glob("*.tmp"))  # aucun fichier temporaire laissé
