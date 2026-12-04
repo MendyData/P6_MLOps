@@ -3,10 +3,21 @@
 Exécution depuis la racine du projet : uv run pytest tests/test_features.py
 """
 
+from pathlib import Path
+
+import numpy as np
 import pandas as pd
 import pytest
 
-from src.features import bureau_features, credit_card_features, pos_cash_features
+from src.features import (
+    application_features,
+    build_features,
+    bureau_features,
+    credit_card_features,
+    installments_features,
+    pos_cash_features,
+    previous_features,
+)
 
 
 def test_pos_cash_une_ligne_par_client() -> None:
@@ -87,3 +98,57 @@ def test_bureau_exclut_les_mises_a_jour_posterieures_a_la_demande() -> None:
     assert agg.loc[1, "ACTIVE_DEBT_RATIO"] == pytest.approx(0.4)
     assert agg.loc[1, "BB_WORST_STATUS"] == 2  # le statut 5 du crédit exclu n'est pas repris
     assert agg.loc[2, "ACTIVE_COUNT"] == 0 and agg.loc[2, "CLOSED_COUNT"] == 1
+
+
+def test_application_nettoie_les_codes_speciaux_et_calcule_les_ratios(raw_dir: Path) -> None:
+    """Code 365243, valeurs « inconnu » déguisées et ratios métier ; une ligne par demande."""
+    app = application_features(pd.read_csv(raw_dir / "application_train.csv"))
+    assert app.index.is_unique and list(app.index) == [1, 2, 3]
+    assert np.isnan(app.loc[2, "DAYS_EMPLOYED"]) and app.loc[2, "DAYS_EMPLOYED_ANOM"] == 1
+    assert pd.isna(app.loc[3, "CODE_GENDER"]) and pd.isna(app.loc[2, "NAME_FAMILY_STATUS"])
+    assert app.loc[1, "CREDIT_INCOME_RATIO"] == pytest.approx(2.0)
+    assert app.loc[1, "EXT_SOURCE_MEAN"] == pytest.approx(0.6)
+    assert app.loc[3, "EXT_SOURCE_COUNT"] == 0 and np.isnan(app.loc[3, "EXT_SOURCE_MEAN"])
+
+
+def test_aucune_variable_construite_a_partir_de_target(raw_dir: Path) -> None:
+    """Les variables ne changent pas si TARGET change : aucune ne dépend de la cible."""
+    train = pd.read_csv(raw_dir / "application_train.csv")
+    flipped = train.assign(TARGET=1 - train["TARGET"])
+    original = application_features(train).drop(columns="TARGET")
+    pd.testing.assert_frame_equal(original, application_features(flipped).drop(columns="TARGET"))
+
+
+def test_previous_une_ligne_par_client_et_chronologie(raw_dir: Path) -> None:
+    """Parts acceptées et refusées, demande la plus récente, motif du dernier refus."""
+    agg = previous_features(pd.read_csv(raw_dir / "previous_application.csv"))
+    assert agg.index.is_unique and set(agg.index) == {1, 2, 99}
+    assert agg.loc[1, "PREV_COUNT"] == 2
+    assert agg.loc[1, "PREV_REFUSED_SHARE"] == pytest.approx(0.5)
+    assert agg.loc[1, "PREV_LAST_STATUS"] == "Refused"
+    assert agg.loc[1, "PREV_LAST_REJECT_REASON"] == "HC"
+    assert agg.loc[1, "PREV_DAYS_DECISION_LAST"] == 50
+    assert agg.loc[1, "APPROVED_TOTAL_COST_RATIO"] == pytest.approx(500 * 12 / 5000)
+
+
+def test_installments_agrege_les_paiements_par_echeance(raw_dir: Path) -> None:
+    """Deux paiements partiels d'une même échéance forment une échéance payée en retard."""
+    agg = installments_features(pd.read_csv(raw_dir / "installments_payments.csv"))
+    assert agg.index.is_unique
+    assert agg.loc[1, "INST_COUNT"] == 2  # 2 échéances, pas 3 lignes de paiement
+    assert agg.loc[2, "INST_UNPAID_COUNT"] == 1
+
+
+def test_build_features_une_ligne_par_demande_sans_fuite(raw_dir: Path) -> None:
+    """Jointures sans duplication ni perte ; TARGET seulement dans train ; historiques absents à 0."""
+    train, test = build_features(raw_dir)
+    assert list(train.index) == [1, 2, 3] and list(test.index) == [4]
+    assert train.index.is_unique and test.index.is_unique
+    assert 99 not in train.index and 99 not in test.index  # historique sans demande ignoré
+    assert "TARGET" in train.columns and "TARGET" not in test.columns
+    assert train["TARGET"].tolist() == [0, 1, 0]
+    # Client 1 : 2 crédits externes, 2 demandes antérieures (une ligne malgré plusieurs historiques)
+    assert train.loc[1, "BUREAU_COUNT"] == 2 and train.loc[1, "PREV_COUNT"] == 2
+    # Client 3 sans historique : compteurs à 0 plutôt que manquants
+    assert train.loc[3, "BUREAU_COUNT"] == 0 and train.loc[3, "PREV_COUNT"] == 0
+    assert list(train.drop(columns="TARGET").columns) == list(test.columns)
