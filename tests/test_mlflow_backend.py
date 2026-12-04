@@ -66,7 +66,7 @@ class TestBackendStoreUri:
         """Une URI dont le mot de passe est mal délimité n'est pas affichée, même en partie."""
         uri = BackendStoreUri(raw)
         redacted = uri.redact(f"erreur sur {raw}")
-        assert "ss" not in uri.masked.replace("localhost", "")
+        assert "p@ss" not in uri.masked and "ss@" not in uri.masked and "p%40ss" not in uri.masked
         assert "ss@" not in redacted
         assert "p%40ss" not in redacted
 

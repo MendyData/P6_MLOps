@@ -28,10 +28,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def wait_for_health(url: str, timeout: float) -> None:
-    """Attend que le serveur réponde sur /health, ou échoue après le délai."""
+def wait_for_health(url: str, process: subprocess.Popen, timeout: float) -> None:
+    """Attend que le serveur réponde sur /health ; échoue dès qu'il s'arrête, ou après le délai."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"Le serveur MLflow s'est arrêté au démarrage (code {process.returncode})")
         try:
             with urllib.request.urlopen(f"{url}/health", timeout=2) as response:
                 if response.status == 200:
@@ -49,7 +51,7 @@ def server() -> str:
     launcher = ServerLauncher(uri, tracking_uri=TEST_TRACKING_URI)
     process = subprocess.Popen(launcher.command(), env=launcher.environment(os.environ), cwd=MLFLOW_ARTIFACTS_DIR.parent)
     try:
-        wait_for_health(TEST_TRACKING_URI, STARTUP_TIMEOUT_SECONDS)
+        wait_for_health(TEST_TRACKING_URI, process, STARTUP_TIMEOUT_SECONDS)
         yield TEST_TRACKING_URI
     finally:
         process.terminate()
