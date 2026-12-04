@@ -38,9 +38,13 @@ def test_lignes_de_clients_detectees(text: str) -> None:
     assert NotebookPrivacy.shows_individual_data(code_cell(text))
 
 
-def test_agregats_conserves() -> None:
-    """Un comptage dans la plage des identifiants n'est pas une donnée individuelle."""
-    assert not NotebookPrivacy.shows_individual_data(code_cell(AGGREGATE))
+@pytest.mark.parametrize(
+    "text",
+    [AGGREGATE, "SK_ID_CURR\n  135000.0 mean\n", "SK_ID_CURR  nunique\n307,511 lignes\n"],
+)
+def test_agregats_conserves(text: str) -> None:
+    """Comptages, moyennes ou milliers dans la plage des identifiants : pas des clients."""
+    assert not NotebookPrivacy.shows_individual_data(code_cell(text))
 
 
 def test_cellule_taguee_retiree_meme_sans_identifiant() -> None:
@@ -67,3 +71,15 @@ def test_ligne_de_commande(tmp_path: Path) -> None:
     assert main(["--redact", str(path)]) == 0
     assert main(["--check", str(path)]) == 0
     assert "114967" not in path.read_text(encoding="utf-8")
+
+
+def test_chemins_du_dossier_personnel_remplaces() -> None:
+    """Le compte Windows et l'arborescence locale ne sont pas publiés ; le reste est gardé."""
+    warning = "C:\\Users\\Prenom Nom\\Desktop\\P6\\.venv\\Lib\\site.py:12: UserWarning: attention\n"
+    notebook = nbformat.v4.new_notebook(cells=[code_cell(warning)])
+    assert NotebookPrivacy.cells_with_local_paths(notebook) == [0]
+    redacted, positions = NotebookPrivacy.redact(notebook)
+    text = NotebookPrivacy.output_text(redacted["cells"][0]["outputs"][0])
+    assert positions == [0]
+    assert "Prenom Nom" not in text and text.startswith("~\\Desktop") and "UserWarning" in text
+    assert NotebookPrivacy.cells_with_local_paths(redacted) == []

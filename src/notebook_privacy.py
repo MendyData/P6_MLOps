@@ -4,6 +4,9 @@ Le jeu Home Credit (Kaggle) ne doit pas être redistribué : les notebooks publi
 gardent leurs sorties agrégées (taux, distributions, graphiques, métriques), qui assurent la
 traçabilité, mais pas les lignes de clients individuels.
 
+Les chemins du poste (C:\\Users\\<compte>\\...) présents dans les avertissements sont aussi
+remplacés par « ~ » : ils révèleraient le compte Windows et l'arborescence locale.
+
 Une cellule est concernée si :
 - elle porte le tag ``donnees-individuelles`` (explication d'un client, valeurs extrêmes) ;
 - ou sa sortie montre un identifiant client (SK_ID_CURR) sur une ligne de tableau, ou
@@ -31,8 +34,12 @@ REDACTION_NOTE = (
 )
 # Plage des identifiants SK_ID_CURR du jeu (100002 à 456255)
 CLIENT_ID = r"(?:1\d{5}|[23]\d{5}|4[0-5]\d{4})"
-ROW_WITH_CLIENT_ID = re.compile(r"SK_ID_CURR[^\n]*\n(?:[^\n]*\n)?\s*(?:\d+\s+)?" + CLIENT_ID + r"\b")
-NAMED_CLIENT = re.compile(r"[Cc]lient\s+" + CLIENT_ID + r"\b")
+# Fin d'identifiant : ni chiffre, ni décimale, ni séparateur de milliers (évite 135000.0, 307 511)
+ID_END = r"(?![\d.,])"
+ROW_WITH_CLIENT_ID = re.compile(r"SK_ID_CURR[^\n]*\n(?:[^\n]*\n)?\s*(?:\d+\s+)?" + CLIENT_ID + ID_END)
+NAMED_CLIENT = re.compile(r"[Cc]lient\s+" + CLIENT_ID + ID_END)
+# Dossier personnel Windows, séparateurs \\ ou /
+USER_HOME = re.compile(r"[A-Za-z]:[\\/]Users[\\/][^\\/\n\"']+")
 
 
 class NotebookPrivacy:
@@ -63,19 +70,47 @@ class NotebookPrivacy:
         return bool(ROW_WITH_CLIENT_ID.search(text) or NAMED_CLIENT.search(text))
 
     @classmethod
+    def cells_with_local_paths(cls, notebook: dict) -> list[int]:
+        """Positions des cellules dont une sortie contient un chemin du dossier personnel."""
+        return [
+            i for i, cell in enumerate(notebook["cells"])
+            if cell.get("cell_type") == "code"
+            and any(USER_HOME.search(cls.output_text(output)) for output in cell.get("outputs", []))
+        ]
+
+    @staticmethod
+    def _strip_local_paths(cell: dict) -> None:
+        """Remplace, dans les sorties texte de la cellule, le dossier personnel par « ~ »."""
+        for output in cell.get("outputs", []):
+            if "text" in output:
+                output["text"] = USER_HOME.sub("~", "".join(output["text"]))
+            for kind in ("text/plain", "text/html"):
+                if kind in output.get("data", {}):
+                    output["data"][kind] = USER_HOME.sub("~", "".join(output["data"][kind]))
+            if "traceback" in output:
+                output["traceback"] = [USER_HOME.sub("~", line) for line in output["traceback"]]
+
+    @classmethod
     def individual_cells(cls, notebook: dict) -> list[int]:
         """Positions des cellules dont les sorties sont à retirer."""
         return [i for i, cell in enumerate(notebook["cells"]) if cls.shows_individual_data(cell)]
 
     @classmethod
     def redact(cls, notebook: dict) -> tuple[dict, list[int]]:
-        """Renvoie une copie du notebook sans ces sorties, et les positions retirées."""
+        """Renvoie une copie publiable du notebook et les positions des cellules modifiées.
+
+        Les sorties à données individuelles sont remplacées par une note ; les chemins du
+        dossier personnel sont remplacés par « ~ » dans toutes les sorties.
+        """
         redacted = copy.deepcopy(notebook)
-        positions = cls.individual_cells(redacted)
-        for i in positions:
+        positions = sorted(set(cls.individual_cells(redacted)) | set(cls.cells_with_local_paths(redacted)))
+        for i in cls.individual_cells(redacted):
             redacted["cells"][i]["outputs"] = [
                 nbformat.v4.new_output("stream", name="stdout", text=REDACTION_NOTE)
             ]
+        for cell in redacted["cells"]:
+            if cell.get("cell_type") == "code":
+                cls._strip_local_paths(cell)
         return redacted, positions
 
 
@@ -101,7 +136,10 @@ def main(argv: list[str] | None = None) -> int:
     for path in args.paths:
         notebook = nbformat.read(path, as_version=4)
         if args.check:
-            positions = NotebookPrivacy.individual_cells(notebook)
+            positions = sorted(
+                set(NotebookPrivacy.individual_cells(notebook))
+                | set(NotebookPrivacy.cells_with_local_paths(notebook))
+            )
         else:
             redacted, positions = NotebookPrivacy.redact(notebook)
             if positions:
