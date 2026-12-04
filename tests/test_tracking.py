@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from src.tracking import RunProvenance
+from src.tracking import CODE_MODIFIED_TAG, TRACKED_CODE_PATHS, UNKNOWN, RunProvenance
 
 
 def git(repo: Path, *args: str) -> str:
@@ -91,3 +91,18 @@ def test_empreinte_du_notebook_ignore_les_sorties(tmp_path: Path) -> None:
 
     nbformat.write(nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("x = 2")]), path)
     assert RunProvenance.notebook_fingerprint(path) != reference
+
+
+@pytest.mark.parametrize(("code_modified", "expected"), [(True, "true"), (False, "false"), (None, UNKNOWN)])
+def test_tag_de_code_modifie(code_modified: bool | None, expected: str) -> None:
+    """Le tag de provenance porte le nom et les valeurs lus par la garde de promotion."""
+    provenance = RunProvenance(git_commit="abc", code_modified=code_modified)
+    assert provenance.tags()[CODE_MODIFIED_TAG] == expected
+
+
+def test_modification_des_tests_detectee(repo: Path) -> None:
+    """Choix prudent : un test modifié sans commit marque aussi le code comme modifié."""
+    assert "tests" in TRACKED_CODE_PATHS
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_a.py").write_text("x = 1\n", encoding="utf-8")
+    assert RunProvenance.collect(repo).code_modified is True
