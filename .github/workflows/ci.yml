@@ -1,0 +1,68 @@
+# Intégration continue : à chaque push et pull request, contrôle que le code est publiable.
+#  1. aucune sortie de notebook ne montre de données de clients individuels (licence Kaggle) ;
+#  2. tous les tests passent, dont l'intégration du serveur MLflow sur une base PostgreSQL.
+# Les données Kaggle ne sont pas dans le dépôt : l'entraînement complet ne tourne pas ici.
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Confidentialité et tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      # Base jetable, détruite à la fin du job : son mot de passe n'est pas un secret et
+      # n'a aucun lien avec celui de la base PostgreSQL locale du projet.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: mlflow_ci
+          POSTGRES_PASSWORD: ci_jetable
+          POSTGRES_DB: mlflow_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mlflow_ci -d mlflow_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PYTHONUTF8: "1"
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      P6_TEST_POSTGRES_URI: postgresql://mlflow_ci:ci_jetable@localhost:5432/mlflow_ci
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Installer Python et les dépendances figées (uv.lock)
+        run: |
+          uv python install 3.11
+          uv sync --locked
+
+      - name: Aucune donnée individuelle dans les notebooks publiés
+        run: |
+          shopt -s globstar nullglob
+          uv run python -m src.notebook_privacy --check notebooks/*.ipynb reports/**/*.ipynb
+
+      - name: Tests (unitaires et intégration PostgreSQL)
+        run: uv run pytest -q -rs
