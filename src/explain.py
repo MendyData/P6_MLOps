@@ -6,21 +6,26 @@ Méthode : TreeExplainer exact sur le classifieur à arbres, appliqué aux varia
 prétraitement (celles que le modèle reçoit réellement). Les valeurs SHAP sont exprimées en
 log-odds : valeur de base + somme des contributions = score brut du modèle, dont la
 fonction logistique redonne la probabilité. Ce contrôle d'additivité est vérifié pour chaque
-explication locale, afin que l'explication montrée au chargé d'études corresponde exactement
-à la décision prise par le modèle.
+explication locale, et sur les premières demandes de chaque explication globale (y compris
+relue du cache), afin que l'explication montrée corresponde exactement aux scores du modèle.
+Un écart lève ExplanationInconsistentError (et non une AssertionError, désactivée par python -O).
 
 Cache : les valeurs SHAP globales (le calcul coûteux) sont enregistrées sous forme numérique
 dans SHAP_CACHE_DIR, avec une clé qui couvre le pipeline ajusté, les données expliquées, la
 configuration, le code de ce module et les versions de SHAP, LightGBM, scikit-learn et numpy.
 Toute modification de l'un de ces éléments produit une nouvelle clé. Aucun objet SHAP n'est
-sérialisé : seulement des tableaux et des noms de variables.
+sérialisé : seulement des tableaux et des noms de variables. Un index non numérique (par exemple
+des identifiants de demandes sous forme de chaînes) est enregistré en chaînes de longueur fixe
+(np.str_) : un tableau d'objets Python exigerait pickle et ne pourrait pas être relu avec
+allow_pickle=False. L'écriture passe par AtomicFile (src/cache_io.py) : atomique, et tolérante
+aux erreurs système, pour ne jamais perdre un résultat calculé faute de pouvoir l'enregistrer.
 """
 
 import hashlib
 import logging
-import os
 import sys
-import tempfile
+import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,6 +39,7 @@ import shap
 import sklearn
 from sklearn.pipeline import Pipeline
 
+from src.cache_io import AtomicFile
 from src.config import SHAP_CACHE_DIR
 from src.fingerprint import CodeFingerprint
 
@@ -41,8 +47,23 @@ logger = logging.getLogger(__name__)
 
 # Tolérance du contrôle d'additivité (log-odds) : erreurs d'arrondi du calcul en flottants
 ADDITIVITY_TOLERANCE = 1e-6
-# Erreurs d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions
-UNREADABLE_CACHE_ERRORS = (OSError, EOFError, ValueError, KeyError, TypeError)
+# Nombre de demandes d'une explication globale soumises au contrôle d'additivité
+ADDITIVITY_CHECK_ROWS = 20
+# Erreurs d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions. Un .npz est une
+# archive zip : une archive tronquée lève zipfile.BadZipFile, un flux compressé abîmé zlib.error.
+UNREADABLE_CACHE_ERRORS = (
+    OSError,
+    EOFError,
+    ValueError,
+    KeyError,
+    TypeError,
+    zipfile.BadZipFile,
+    zlib.error,
+)
+
+
+class ExplanationInconsistentError(RuntimeError):
+    """Les valeurs SHAP ne redonnent pas le score du modèle : l'explication serait trompeuse."""
 
 
 def _sigmoid(score: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
@@ -50,7 +71,9 @@ def _sigmoid(score: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     return np.asarray(1.0 / (1.0 + np.exp(-score)), dtype=np.float64)
 
 
-@dataclass(frozen=True)
+# eq=False : l'égalité générée comparerait des tableaux et des DataFrame champ par champ, ce qui
+# lève « truth value ambiguous » ; les explications se comparent donc par identité.
+@dataclass(frozen=True, eq=False)
 class GlobalExplanation:
     """Valeurs SHAP d'un échantillon de demandes et importance globale qui en découle."""
 
@@ -77,7 +100,7 @@ class GlobalExplanation:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class LocalExplanation:
     """Explication d'une demande : décision du modèle et contribution de chaque variable."""
 
@@ -145,16 +168,49 @@ class ShapExplainer:
             values, base = values[:, :, 1], base[:, 1]
         return values, np.broadcast_to(base, (len(values),)).astype(np.float64)
 
+    def _raw_scores(self, encoded: pd.DataFrame) -> npt.NDArray[np.float64]:
+        """Score brut (log-odds de la classe 1) du classifieur pour des variables encodées.
+
+        LightGBM le fournit directement (raw_score=True, qui respecte best_iteration_ en cas
+        d'arrêt anticipé) ; pour un autre classifieur, logit de la probabilité de la classe 1.
+        """
+        if isinstance(self._model, lightgbm.LGBMClassifier):
+            return np.asarray(self._model.predict_proba(encoded, raw_score=True), dtype=np.float64)
+        probability = np.asarray(self._model.predict_proba(encoded)[:, 1], dtype=np.float64)
+        clipped = np.clip(probability, np.finfo(np.float64).tiny, 1.0 - np.finfo(np.float64).eps)
+        return np.asarray(np.log(clipped / (1.0 - clipped)), dtype=np.float64)
+
+    def _check_additivity(
+        self, encoded: pd.DataFrame, values: npt.NDArray[np.float64], base_value: float
+    ) -> None:
+        """Vérifie valeur de base + somme des SHAP = score brut du modèle, ligne par ligne."""
+        explained = base_value + values.sum(axis=1)
+        expected = self._raw_scores(encoded)
+        gaps = np.abs(explained - expected)
+        if not np.all(gaps <= ADDITIVITY_TOLERANCE):
+            worst = int(np.argmax(gaps))
+            raise ExplanationInconsistentError(
+                f"Explication incohérente : SHAP donne un score brut de {explained[worst]:.8f}, "
+                f"le modèle {expected[worst]:.8f} (écart maximal {gaps[worst]:.2e} sur {len(gaps)} demandes)"
+            )
+
     def global_explanation(self, X: pd.DataFrame) -> GlobalExplanation:
-        """Valeurs SHAP des demandes de X (variables d'entrée), relues dans le cache si possible."""
+        """Valeurs SHAP des demandes de X (variables d'entrée), relues dans le cache si possible.
+
+        L'additivité est contrôlée sur les ADDITIVITY_CHECK_ROWS premières demandes, que les
+        valeurs viennent d'être calculées ou soient relues du cache.
+        """
         path = self._cache_path(X)
         cached = self._read(path) if path is not None else None
         if cached is not None:
-            return cached
-        encoded = self.encode(X)
-        values, base = self._shap_values(encoded)
-        result = GlobalExplanation(values=values, base_value=float(base[0]), data=encoded)
-        if path is not None:
+            result = cached
+        else:
+            encoded = self.encode(X)
+            values, base = self._shap_values(encoded)
+            result = GlobalExplanation(values=values, base_value=float(base[0]), data=encoded)
+        checked = slice(0, ADDITIVITY_CHECK_ROWS)
+        self._check_additivity(result.data.iloc[checked], result.values[checked], result.base_value)
+        if cached is None and path is not None:
             self._write(path, result)
         return result
 
@@ -167,7 +223,7 @@ class ShapExplainer:
         probability = float(self._pipeline.predict_proba(row)[0, 1])
         shap_probability = float(_sigmoid(np.asarray(base[0] + values[0].sum())))
         if not np.isclose(shap_probability, probability, atol=ADDITIVITY_TOLERANCE):
-            raise AssertionError(
+            raise ExplanationInconsistentError(
                 f"Explication incohérente : SHAP donne {shap_probability:.8f}, le modèle {probability:.8f}"
             )
         contributions = pd.DataFrame(
@@ -211,21 +267,24 @@ class ShapExplainer:
             return None
 
     @staticmethod
-    def _write(path: Path, result: GlobalExplanation) -> None:
-        """Écriture atomique : un fichier partiel n'est jamais pris pour un résultat valide."""
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def _storable_index(index: pd.Index) -> npt.NDArray[Any]:
+        """Index enregistrable sans pickle : numérique tel quel, sinon chaînes de type np.str_."""
+        if pd.api.types.is_numeric_dtype(index.dtype) and not pd.api.types.is_bool_dtype(index.dtype):
+            return index.to_numpy()
+        return np.asarray(index.astype(str), dtype=np.str_)
+
+    @staticmethod
+    def _write(path: Path, result: GlobalExplanation) -> bool:
+        """Écriture atomique et tolérante ; renvoie False si le fichier n'a pas pu être écrit.
+
+        Une erreur système (verrou, droits, disque plein) est journalisée par AtomicFile : le
+        résultat calculé reste renvoyé à l'appelant, seul l'enregistrement est perdu.
+        """
         arrays: dict[str, Any] = {
             "values": result.values,
             "base_value": np.asarray(result.base_value),
             "data": result.data.to_numpy(dtype=np.float64),
             "columns": np.asarray(result.data.columns, dtype=str),
-            "index": result.data.index.to_numpy(),
+            "index": ShapExplainer._storable_index(result.data.index),
         }
-        handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(handle, "wb") as stream:
-                np.savez(stream, **arrays)
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        return AtomicFile(path).write_tolerant(lambda stream: np.savez(stream, **arrays))
