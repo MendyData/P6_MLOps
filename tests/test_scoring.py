@@ -191,6 +191,149 @@ def test_model_rejects_infinite_value(
         model.predict(None, request)
 
 
+@pytest.mark.parametrize("infinite", [np.inf, -np.inf])
+def test_model_rejects_infinite_value_in_object_integer_column(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame], infinite: float
+) -> None:
+    # Appel direct du modèle avec une colonne object : pandas lève une OverflowError à la
+    # conversion entière, qui ne nomme pas la variable ; l'erreur doit rester explicite
+    model, X = integer_model
+    request = X.astype({"CNT_CHILDREN": object})
+    request.loc[2, "CNT_CHILDREN"] = infinite
+    with pytest.raises(ValueError, match="valeur infinie dans une variable numérique : CNT_CHILDREN"):
+        model.predict(None, request)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [
+        pytest.param(np.float64, 1.5, id="colonne-float"),
+        pytest.param(object, "1.5", id="colonne-object"),
+    ],
+)
+def test_model_rejects_non_integer_value_in_integer_feature(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame], dtype: type, value: float | str
+) -> None:
+    # La conversion entière tronquerait 1,5 en 1 sans erreur : la demande serait scorée sur une
+    # autre valeur que celle reçue
+    model, X = integer_model
+    request = X.astype({"CNT_CHILDREN": dtype})
+    request.loc[1, "CNT_CHILDREN"] = value
+    with pytest.raises(ValueError, match="valeur non entière dans une variable entière : CNT_CHILDREN"):
+        model.predict(None, request)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("deux", id="chaine"),
+        pytest.param(complex(1, 1), id="complexe"),
+    ],
+)
+def test_model_rejects_non_numeric_value_in_integer_feature(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame], value: str | complex
+) -> None:
+    model, X = integer_model
+    request = X.astype({"CNT_CHILDREN": object})
+    request.loc[1, "CNT_CHILDREN"] = value
+    with pytest.raises(ValueError, match="valeur non numérique dans une variable entière : CNT_CHILDREN"):
+        model.predict(None, request)
+
+
+def test_model_rejects_dates_in_integer_feature(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame],
+) -> None:
+    # pandas convertirait une date en nombre de nanosecondes : ce n'est pas une valeur entière
+    model, X = integer_model
+    request = X.assign(CNT_CHILDREN=pd.to_datetime(["2020-01-01"] * len(X)))
+    with pytest.raises(ValueError, match="valeur non numérique dans une variable entière : CNT_CHILDREN"):
+        model.predict(None, request)
+
+
+def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, pd.DataFrame]:
+    """Modèle dont la variable FLAG est entière à l'entraînement, du type demandé."""
+    X = pd.DataFrame(
+        {
+            "FLAG": np.array([0, 1, 0, 1], dtype=training_dtype),
+            "NAME_CONTRACT_TYPE": ["Cash", "Cash", "Rev", "Rev"],
+        }
+    )
+    pipeline = Pipeline(
+        [
+            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("model", DummyClassifier(strategy="prior")),
+        ]
+    ).fit(X, pd.Series([0, 1, 0, 1]))
+    return CreditScoringModel(pipeline, threshold=0.5, feature_dtypes=X.dtypes), X
+
+
+@pytest.mark.parametrize(
+    ("training_dtype", "request_dtype", "value"),
+    [
+        pytest.param(np.int8, np.float64, 300.0, id="int8-300-deviendrait-44"),
+        pytest.param(np.int8, np.float64, 128.0, id="int8-borne-haute-exclue"),
+        pytest.param(np.int64, object, 2**70, id="int64-depassement"),
+        # Bornes que float64 ne représente pas exactement : 2^63 - 1 s'arrondit à 2^63
+        pytest.param(np.int64, np.float64, 2.0**63, id="int64-flottant-2p63"),
+        pytest.param(np.int64, object, -(2**63) - 1, id="int64-entier-sous-la-borne"),
+        pytest.param(np.uint64, np.float64, 2.0**64, id="uint64-flottant-2p64"),
+        pytest.param(np.uint64, object, 2**64, id="uint64-entier-2p64"),
+        pytest.param(np.uint8, np.float64, -1.0, id="uint8-negatif"),
+    ],
+)
+def test_model_rejects_value_outside_integer_dtype_range(
+    training_dtype: type, request_dtype: type, value: float | int
+) -> None:
+    # Hors de l'étendue du type d'entraînement, la conversion boucle (300 -> 44 en int8,
+    # 2^63 -> -2^63 en int64) ou lève une OverflowError : la valeur est refusée en la nommant
+    model, X = _model_with_integer_flag(training_dtype)
+    request = X.astype({"FLAG": request_dtype})
+    request.loc[0, "FLAG"] = value
+    with pytest.raises(ValueError, match=r"valeur hors de l'étendue du type u?int\d+ : FLAG"):
+        model.predict(None, request)
+
+
+@pytest.mark.parametrize(
+    ("training_dtype", "request_dtype", "value"),
+    [
+        pytest.param(np.int8, np.float64, 127.0, id="int8-borne-haute"),
+        pytest.param(np.int8, np.float64, -128.0, id="int8-borne-basse"),
+        pytest.param(np.int64, np.int64, 2**63 - 1, id="int64-borne-haute"),
+        pytest.param(np.int64, object, -(2**63), id="int64-borne-basse-entier-python"),
+        pytest.param(np.uint64, np.uint64, 2**64 - 1, id="uint64-borne-haute"),
+    ],
+)
+def test_model_accepts_values_at_integer_dtype_bounds(
+    training_dtype: type, request_dtype: type, value: float | int
+) -> None:
+    # Témoin : les bornes elles-mêmes appartiennent au type et sont acceptées
+    model, X = _model_with_integer_flag(training_dtype)
+    request = X.astype({"FLAG": request_dtype})
+    request.loc[0, "FLAG"] = value
+    assert len(model.predict(None, request)) == len(X)
+
+
+def test_model_accepts_integral_floats_in_integer_feature(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame],
+) -> None:
+    # Témoin : une requête JSON peut transmettre 2.0 pour un entier ; la valeur est exacte et
+    # le score est celui de l'entier
+    model, X = integer_model
+    request = X.astype({"CNT_CHILDREN": np.float64})
+    pd.testing.assert_frame_equal(model.predict(None, request), model.predict(None, X))
+
+
+def test_conversion_error_names_the_variable(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame],
+) -> None:
+    # Variable non entière inconvertible : le message nomme la variable et le type attendu
+    model, X = integer_model
+    request = X.astype({"AMT_CREDIT": object})
+    request.loc[0, "AMT_CREDIT"] = "abc"
+    with pytest.raises(ValueError, match="conversion impossible vers le type float64 : AMT_CREDIT"):
+        model.predict(None, request)
+
+
 def test_str_conversion_turns_none_into_nan_with_pandas_3() -> None:
     # Comportement de pandas >= 3 sur lequel repose CreditScoringModel : astype("str") change
     # None en NaN (pandas 2 produisait la chaîne "None", vue comme une modalité inconnue)

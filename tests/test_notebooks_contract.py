@@ -374,14 +374,18 @@ VALID_04 = (
 # Vrais notebooks
 
 
-@pytest.mark.skipif(not NOTEBOOK_03.exists(), reason="notebook 03 absent")
+def test_notebooks_du_contrat_presents() -> None:
+    """Les notebooks contrôlés existent : un renommage fait échouer le contrôle au lieu de l'ignorer."""
+    absent = [path.name for path in (NOTEBOOK_03, NOTEBOOK_04) if not path.exists()]
+    assert absent == [], f"notebooks du contrat introuvables : {absent}"
+
+
 @pytest.mark.parametrize("rule", RULES_03.values(), ids=RULES_03.keys())
 def test_notebook_03_respecte_le_contrat(rule: Rule) -> None:
     """Le notebook 03 respecte chaque règle du protocole."""
     assert rule(NotebookCode.read(NOTEBOOK_03)) == []
 
 
-@pytest.mark.skipif(not NOTEBOOK_04.exists(), reason="notebook 04 absent")
 @pytest.mark.parametrize("rule", RULES_04.values(), ids=RULES_04.keys())
 def test_notebook_04_respecte_le_contrat(rule: Rule) -> None:
     """Le notebook 04 respecte chaque règle du protocole."""

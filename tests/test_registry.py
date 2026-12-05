@@ -66,7 +66,7 @@ def metrics(
     )
 
 
-# Tags d'une version valide, tels que les pose le notebook 04
+# Tags d'une version valide, tels que les pose le notebook 04 (provenance du run comprise)
 VALID_TAGS = {
     "holdout_roc_auc": "0.79",
     "holdout_cost_mean": "0.48",
@@ -75,6 +75,7 @@ VALID_TAGS = {
     "data_version": "abc",
     "cost_fn": "10.0",
     "cost_fp": "1.0",
+    CODE_MODIFIED_TAG: "false",
 }
 
 
@@ -155,9 +156,12 @@ def test_guard_accepts_clean_state_produced_by_provenance():
     assert PromotionGuard().refusals(metrics(code_modified=state), champion=None) == []
 
 
-def test_guard_accepts_version_registered_before_provenance_tag():
-    # Version antérieure à ce tag : la provenance reste sur le run, la garde ne bloque pas
-    assert PromotionGuard().refusals(metrics(code_modified=None), champion=None) == []
+@pytest.mark.parametrize("state", [None, "", "nan", "False", "faux"])
+def test_guard_refuses_version_without_committed_code_attestation(state):
+    # Seule l'attestation explicite « false » autorise la promotion : un tag absent, vide ou
+    # mal formé ne prouve pas que le commit enregistré reproduit le modèle
+    refusals = PromotionGuard().refusals(metrics(code_modified=state), champion=None)
+    assert len(refusals) == 1 and "non commité" in refusals[0]
 
 
 def test_guard_refuses_large_oof_holdout_gap():
@@ -203,16 +207,20 @@ def test_guard_refuses_gap_above_limit(cost: float, oof_cost: float) -> None:
 
 
 def test_guard_refuses_comparison_on_different_data():
-    champion = metrics(version="1", data_version="autre")
-    refusals = PromotionGuard().refusals(metrics(), champion=champion)
+    # Champion meilleur en coût OOF : si la garde comparait malgré des données différentes,
+    # elle ajouterait un refus « coût OOF supérieur » ; un seul motif doit subsister
+    champion = metrics(version="1", data_version="autre", oof_cost=0.40)
+    refusals = PromotionGuard().refusals(metrics(oof_cost=0.485), champion=champion)
     assert len(refusals) == 1 and "données" in refusals[0]
 
 
 @pytest.mark.parametrize(("cost_fn", "cost_fp"), [(20.0, 1.0), (10.0, 2.0)])
 def test_guard_refuses_comparison_with_different_costs(cost_fn, cost_fp):
-    # Coûts métier différents : les coûts OOF ne sont pas sur la même échelle
-    champion = metrics(version="1", oof_cost=0.60)
-    refusals = PromotionGuard().refusals(metrics(cost_fn=cost_fn, cost_fp=cost_fp), champion=champion)
+    # Coûts métier différents : les coûts OOF ne sont pas sur la même échelle. Champion meilleur
+    # en coût OOF, pour qu'une comparaison faite malgré tout ajoute un second motif
+    champion = metrics(version="1", oof_cost=0.40)
+    candidate = metrics(oof_cost=0.485, cost_fn=cost_fn, cost_fp=cost_fp)
+    refusals = PromotionGuard().refusals(candidate, champion=champion)
     assert len(refusals) == 1 and "coûts métier" in refusals[0]
 
 
@@ -276,7 +284,7 @@ def test_promote_moves_candidate_to_champion(registry):
     assert champion.tags["validation"] == "valide"
     assert PREVIOUS_CHAMPION_TAG not in champion.tags  # premier champion : rien à restaurer
     assert CANDIDATE_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
-    assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79, code_modified=None)
+    assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79)
 
 
 def _registered(manager, run_id, model_uri, tags):
@@ -467,11 +475,14 @@ def test_promote_worse_version_keeps_champion(champion_v1):
 def test_promote_version_with_other_costs_keeps_champion(champion_v1):
     manager, client, first = champion_v1
     run_id, model_uri = _log_new_run_model()
-    tags = {**VALID_TAGS, "cost_fn": "20.0", "oof_cost_mean": "0.47"}
+    # Coût OOF plus élevé que celui du champion (0.485) : seul le motif des coûts doit apparaître,
+    # la comparaison des coûts OOF n'ayant pas de sens à coûts métier différents
+    tags = {**VALID_TAGS, "cost_fn": "20.0", "oof_cost_mean": "0.50"}
     second = _checked_candidate(manager, run_id, model_uri, tags)
 
-    with pytest.raises(PromotionRefusedError, match="coûts métier"):
+    with pytest.raises(PromotionRefusedError, match="coûts métier") as refused:
         manager.promote(second)
+    assert "supérieur à celui du champion" not in str(refused.value)
     assert str(client.get_registered_model(MODEL_NAME).aliases[CHAMPION_ALIAS]) == first
 
 
