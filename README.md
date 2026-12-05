@@ -28,7 +28,8 @@ crédits POS). `TARGET = 1` signale des difficultés de remboursement au sens du
 pas une faillite.
 
 Les données ne sont pas versionnées. Placer les fichiers CSV de la compétition dans `data/raw/`,
-à la main ou avec `uv run python -m src.dataset` (nécessite un token Kaggle, voir `.env.example`).
+à la main ou avec `uv run python -m src.dataset` (nécessite un token Kaggle, voir `.env.example`,
+et l'acceptation préalable du règlement de la compétition sur Kaggle).
 
 ## Organisation du dépôt
 
@@ -57,13 +58,15 @@ Les données ne sont pas versionnées. Placer les fichiers CSV de la compétitio
 ├── reports/                notebooks exécutés archivés
 ├── .github/                intégration continue (CI), livraison (CD), Dependabot
 ├── pyproject.toml, uv.lock dépendances déclarées et figées
+├── requirements.txt        export de uv.lock, sans les dépendances de développement
 └── .env.example            modèle de configuration locale
 ```
 
 ## Environnement et installation
 
 Prérequis : Windows 11 et PowerShell (commandes ci-dessous), Python 3.11 ou plus récent,
-[uv](https://docs.astral.sh/uv/), PostgreSQL (base du serveur MLflow).
+[uv](https://docs.astral.sh/uv/), PostgreSQL avec une base et un utilisateur dédiés au serveur
+MLflow, à créer au préalable : le script de démarrage crée les tables, pas la base.
 
 Depuis la racine du projet :
 
@@ -97,7 +100,15 @@ Le notebook 02 écrit `train.parquet`, `holdout.parquet` et `test.parquet` dans 
 L'exécution complète du notebook 03 dure environ deux heures. Une exécution de contrôle rapide
 (`$env:P6_QUICK_RUN = "1"`) utilise 20 % du jeu de développement et 4 configurations
 d'hyperparamètres, évalue sur un jeu de substitution sans jamais ouvrir le holdout, et écrit dans
-une expérience MLflow distincte (`home-credit-scoring-controle`).
+une expérience MLflow distincte (`home-credit-scoring-controle`). Le notebook 04 suit la même
+variable et enregistre alors le modèle sous `home-credit-scoring-controle` ; la retirer ensuite
+avec `Remove-Item Env:P6_QUICK_RUN`.
+
+Avant tout commit, retirer les sorties qui montrent des clients individuels (vérifié par la CI) :
+
+```powershell
+uv run python -m src.notebook_privacy --redact (Get-ChildItem notebooks\*.ipynb).FullName
+```
 
 ## Entraînement et évaluation du modèle
 
@@ -130,11 +141,14 @@ une expérience MLflow distincte (`home-credit-scoring-controle`).
 Le serveur de suivi tourne sur `http://127.0.0.1:5000` (interface web à la même adresse). Il
 enregistre les métadonnées dans PostgreSQL et les fichiers dans `mlartifacts/`.
 
-Chaque run de l'expérience `home-credit-scoring` journalise les paramètres (modèle,
-hyperparamètres, gestion du déséquilibre, validation croisée, seuil, coûts, version des données,
-prétraitement), les métriques out-of-fold et par pli, des figures (matrice de confusion, courbes
-ROC et précision-rappel, coût selon le seuil, SHAP) et des étiquettes de provenance (commit Git,
-code non commité, versions des bibliothèques, empreinte du notebook).
+Dans l'expérience `home-credit-scoring`, chaque run de validation croisée journalise les
+paramètres (modèle, hyperparamètres, gestion du déséquilibre, validation croisée, coûts, version
+des données, prétraitement), les métriques out-of-fold et par pli dont le seuil optimal, et une
+figure de diagnostic (matrice de confusion, courbes ROC et précision-rappel, coût selon le seuil).
+Le run `modele_final` ajoute le seuil retenu en paramètre, les métriques du holdout, les figures
+de calibration et SHAP, les importances, la politique de décision et le modèle. Tous les runs
+portent des étiquettes de provenance (commit Git, code non commité, versions des bibliothèques,
+empreinte du notebook).
 
 ## Model Registry et serving
 
@@ -148,24 +162,31 @@ Le notebook 04 :
 1. enregistre la version issue du run final et lui pose l'alias `candidate` ;
 2. démarre le serveur de scoring sur le port 5001 et l'interroge en REST (journal :
    `reports/serving.log`). Il vérifie le format de la réponse, la cohérence avec les prédictions
-   du notebook 03 (écart de probabilité inférieur à 1e-9 et décisions identiques, sur 2 000
-   demandes du holdout en lot puis 50 une par une), l'application du seuil enregistré et le rejet
-   d'une requête incomplète ;
-   ```powershell
-   uv run mlflow models serve -m "models:/home-credit-scoring@candidate" --env-manager local --host 127.0.0.1 --port 5001
-   ```
+   du notebook 03 (sur 2 000 demandes du holdout en lot : écart de probabilité inférieur à 1e-9
+   et décisions identiques ; sur 50 demandes envoyées une par une : même écart de probabilité),
+   l'application du seuil enregistré et le rejet d'une requête incomplète ;
 3. promeut la version en `champion` par `ModelRegistryManager.promote`, sous le contrôle d'une
    garde : ROC-AUC non suspecte, serving validé, coût inférieur à la meilleure politique triviale,
-   écart de coût out-of-fold / holdout d'au plus 0,05, code commité, et, face au champion en place
-   (mêmes données et mêmes coûts), coût out-of-fold non supérieur. Le champion remplacé est noté
-   pour un éventuel retour arrière.
+   écart de coût out-of-fold / holdout d'au plus 0,05, code commité et, face au champion en place,
+   mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle)
+   et coût out-of-fold non supérieur. Le champion remplacé est noté pour un éventuel retour
+   arrière ; l'alias `candidate` est retiré.
+
+Servir à la main la version champion (l'adresse du serveur de suivi n'est pas lue dans `.env`
+par cette commande) :
+
+```powershell
+$env:MLFLOW_TRACKING_URI = "http://127.0.0.1:5000"
+uv run mlflow models serve -m "models:/home-credit-scoring@champion" --env-manager local --host 127.0.0.1 --port 5001
+```
 
 Chargement de la version champion depuis Python :
+`mlflow.set_tracking_uri("http://127.0.0.1:5000")` puis
 `mlflow.pyfunc.load_model("models:/home-credit-scoring@champion")`.
 
 ## Qualité et intégration continue
 
-À chaque push et pull request, le workflow `CI` (`.github/workflows/ci.yml`) :
+À chaque push et à chaque pull request vers `main`, le workflow `CI` (`.github/workflows/ci.yml`) :
 
 - vérifie le verrou des dépendances (`uv lock --check`) et installe l'environnement figé ;
 - lance ruff (règles et formatage) et mypy en mode strict sur `src/` ;
@@ -175,7 +196,8 @@ Chargement de la version champion depuis Python :
 - audite les dépendances (pip-audit) et les nouvelles dépendances des pull requests.
 
 Le workflow `CD` (`.github/workflows/cd.yml`), déclenché sur `main` et sur les étiquettes
-`vX.Y.Z`, construit et vérifie une archive de livraison, puis publie une release pour une étiquette.
+`vX.Y.Z`, relance la CI, construit et vérifie une archive de livraison, puis, pour une étiquette
+portée par un commit de `main`, publie une release depuis l'environnement GitHub `release`.
 
 ## Commandes utiles
 
