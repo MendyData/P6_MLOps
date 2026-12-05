@@ -6,6 +6,7 @@ Exécution depuis la racine du projet : uv run pytest
 import numpy as np
 import pandas as pd
 import pytest
+from lightgbm import LGBMClassifier
 from sklearn.dummy import DummyClassifier
 from sklearn.pipeline import Pipeline
 
@@ -136,6 +137,96 @@ def test_model_treats_none_as_missing(scoring_model):
     encoded_nan = model.pipeline[:-1].transform(row_nan.astype(model.feature_dtypes))
     encoded_none = model.pipeline[:-1].transform(row_none.astype(model.feature_dtypes))
     pd.testing.assert_frame_equal(encoded_none, encoded_nan)
+
+
+@pytest.fixture
+def integer_model() -> tuple[CreditScoringModel, pd.DataFrame]:
+    """Modèle dont une variable est entière à l'entraînement (int64, sans valeur manquante)."""
+    X = pd.DataFrame(
+        {
+            "CNT_CHILDREN": np.array([0, 1, 2, 0], dtype=np.int64),
+            "AMT_CREDIT": [1.0, 2.0, 3.0, 4.0],
+            "NAME_CONTRACT_TYPE": ["Cash", "Cash", "Rev", "Rev"],
+        }
+    )
+    pipeline = Pipeline(
+        [
+            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("model", DummyClassifier(strategy="prior")),
+        ]
+    ).fit(X, pd.Series([0, 1, 0, 1]))
+    return CreditScoringModel(pipeline, threshold=0.5, feature_dtypes=X.dtypes), X
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        pytest.param(np.nan, id="nan-colonne-float"),
+        pytest.param(None, id="none-colonne-object"),
+    ],
+)
+def test_model_rejects_missing_value_in_integer_feature(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame], missing: float | None
+) -> None:
+    # Une variable entière à l'entraînement ne peut pas recevoir de valeur manquante :
+    # erreur explicite qui nomme la variable, au lieu de l'erreur de conversion de pandas
+    model, X = integer_model
+    request = X.astype({"CNT_CHILDREN": object})
+    request.loc[1, "CNT_CHILDREN"] = missing
+    with pytest.raises(ValueError, match="valeur manquante dans une variable entière : CNT_CHILDREN"):
+        model.predict(None, request)
+
+
+@pytest.mark.parametrize("column", ["AMT_CREDIT", "CNT_CHILDREN"])
+@pytest.mark.parametrize("infinite", [np.inf, -np.inf])
+def test_model_rejects_infinite_value(
+    integer_model: tuple[CreditScoringModel, pd.DataFrame], column: str, infinite: float
+) -> None:
+    # Une valeur infinie n'existe pas dans les données préparées (ratios protégés) : elle est
+    # refusée explicitement plutôt que confiée silencieusement aux arbres de décision
+    model, X = integer_model
+    request = X.astype({column: np.float64})
+    request.loc[2, column] = infinite
+    with pytest.raises(ValueError, match=f"valeur infinie dans une variable numérique : {column}"):
+        model.predict(None, request)
+
+
+def test_str_conversion_turns_none_into_nan_with_pandas_3() -> None:
+    # Comportement de pandas >= 3 sur lequel repose CreditScoringModel : astype("str") change
+    # None en NaN (pandas 2 produisait la chaîne "None", vue comme une modalité inconnue)
+    converted = pd.Series([None, "Cash"], dtype=object).astype("str")
+    assert converted.isna().tolist() == [True, False]
+    assert int(pd.__version__.split(".")[0]) >= 3
+
+
+def test_model_scores_none_like_nan_with_informative_missing_category() -> None:
+    # Modèle réel (LightGBM) entraîné avec des modalités manquantes liées à la cible : la
+    # modalité « Manquant » pèse dans le score. None (requête JSON) doit donner le même score
+    # que NaN ; sans la remise au type str, None serait une modalité inconnue.
+    rng = np.random.default_rng(1)
+    n = 300
+    y = pd.Series(rng.integers(0, 2, n))
+    contract = np.where(rng.random(n) < 0.5, "Cash loans", "Revolving loans").astype(object)
+    contract[(y == 1).to_numpy() & (rng.random(n) < 0.7)] = np.nan
+    X = pd.DataFrame(
+        {"AMT_CREDIT": rng.uniform(0, 1, n), "NAME_CONTRACT_TYPE": pd.Series(contract, dtype="str")}
+    )
+    pipeline = Pipeline(
+        [
+            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("model", LGBMClassifier(n_estimators=20, num_leaves=7, random_state=0, verbose=-1)),
+        ]
+    ).fit(X, y)
+    model = CreditScoringModel(pipeline, threshold=0.5, feature_dtypes=X.dtypes)
+    row_nan = X[X["NAME_CONTRACT_TYPE"].isna()].head(3)
+    row_none = row_nan.astype({"NAME_CONTRACT_TYPE": object})
+    row_none.loc[:, "NAME_CONTRACT_TYPE"] = None
+    assert row_none["NAME_CONTRACT_TYPE"].map(lambda value: value is None).all()
+
+    pd.testing.assert_frame_equal(model.predict(None, row_none), model.predict(None, row_nan))
+    # Garde-fou : le test discrimine bien, None non converti changerait le score
+    unconverted = pipeline.predict_proba(row_none)[:, 1]
+    assert not np.allclose(unconverted, model.predict(None, row_nan)["probability"])
 
 
 def test_trivial_policy_cost_is_cheapest_of_accept_all_and_refuse_all():
