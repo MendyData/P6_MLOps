@@ -38,6 +38,12 @@ METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baselin
 COST_TAGS = ("cost_fn", "cost_fp")
 NUMERIC_TAGS = (*METRIC_TAGS, *COST_TAGS)
 REQUIRED_TAGS = (*NUMERIC_TAGS, "data_version")
+# Tolérance d'arrondi de l'écart de coût OOF / évaluation. Elle ne change pas la règle (seul un
+# écart supérieur à MAX_OOF_HOLDOUT_COST_GAP est refusé) : elle empêche qu'un écart égal à la
+# limite en valeur exacte soit refusé parce que sa différence flottante la dépasse
+# (0,53 - 0,48 = 0,050000000000000044). 1e-9 couvre largement ces erreurs (de l'ordre de 1e-17)
+# et reste très inférieur au pas du coût moyen (1 / nombre de demandes, de 4e-6 à 2e-5).
+COST_GAP_ROUNDING_TOLERANCE = 1e-9
 # Noms de modèles sans apostrophe ni espace : ils sont insérés dans les filtres de recherche MLflow
 MODEL_NAME_PATTERN = re.compile(r"[\w.\-]+")
 # Identifiant de run MLflow (uuid4 en hexadécimal) : lui aussi inséré dans un filtre de recherche
@@ -112,10 +118,11 @@ class PromotionGuard:
 
     La garde ne sélectionne pas de modèle : le modèle et son seuil ont été choisis sur les
     prédictions out-of-fold. Contrôles sur la version seule : AUC non suspecte, serving
-    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu, code
-    commité. Face à un champion construit sur les mêmes données et avec les mêmes coûts
-    métier, la comparaison porte sur le coût OOF : le jeu d'évaluation n'oriente ainsi aucun
-    choix entre versions et reste un contrôle.
+    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu (refusé
+    seulement s'il dépasse la limite, une égalité masquée par l'arrondi flottant étant
+    acceptée), code commité. Face à un champion construit sur les mêmes données et avec les
+    mêmes coûts métier, la comparaison porte sur le coût OOF : le jeu d'évaluation n'oriente
+    ainsi aucun choix entre versions et reste un contrôle.
 
     Limite : le coût OOF d'une nouvelle version est celui du gagnant de sa recherche, donc
     légèrement optimiste, et la comparaison n'a pas de marge de bruit. Elle protège contre une
@@ -174,7 +181,7 @@ class PromotionGuard:
                 f"{candidate.code_modified}) : le commit enregistré ne le reproduit pas"
             )
         gap = abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
-        if gap > self.max_cost_gap:
+        if gap > self.max_cost_gap + COST_GAP_ROUNDING_TOLERANCE:
             reasons.append(
                 f"écart de coût OOF / évaluation {gap:.4f} > {self.max_cost_gap} : instabilité "
                 "ou fuite à expliquer avant toute promotion"

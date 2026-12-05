@@ -18,6 +18,7 @@ from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
 from src.modeling.registry import (
     CANDIDATE_ALIAS,
     CHAMPION_ALIAS,
+    COST_GAP_ROUNDING_TOLERANCE,
     PREVIOUS_CHAMPION_TAG,
     ModelRegistryManager,
     PromotionGuard,
@@ -170,16 +171,34 @@ def test_guard_refuses_holdout_worse_than_oof():
     assert len(refusals) == 1 and "écart" in refusals[0]
 
 
-def test_guard_accepts_gap_equal_to_limit():
-    # Coût OOF nul : la différence flottante vaut exactement la limite (règle stricte >)
-    candidate = metrics(cost=MAX_OOF_HOLDOUT_COST_GAP, oof_cost=0.0)
-    assert abs(candidate.holdout_cost_mean - candidate.oof_cost_mean) == MAX_OOF_HOLDOUT_COST_GAP
-    assert PromotionGuard().refusals(candidate, champion=None) == []
+@pytest.mark.parametrize(
+    ("cost", "oof_cost"),
+    [
+        pytest.param(MAX_OOF_HOLDOUT_COST_GAP, 0.0, id="egal_exact_en_flottants"),
+        pytest.param(0.53, 0.48, id="egal_0_53_moins_0_48"),
+        pytest.param(0.535, 0.485, id="egal_0_535_moins_0_485"),
+        pytest.param(0.43, 0.48, id="egal_holdout_meilleur"),
+        pytest.param(math.nextafter(MAX_OOF_HOLDOUT_COST_GAP, 1.0), 0.0, id="un_ulp_au_dessus"),
+    ],
+)
+def test_guard_accepts_gap_mathematically_equal_to_limit(cost: float, oof_cost: float) -> None:
+    # Règle : seul un écart supérieur à la limite est refusé. Un écart égal à 0,05 en valeur
+    # exacte peut valoir 0,050000000000000044 en flottants (0,53 - 0,48) : il reste accepté
+    assert PromotionGuard().refusals(metrics(cost=cost, oof_cost=oof_cost), champion=None) == []
 
 
-def test_guard_refuses_gap_slightly_above_limit():
-    candidate = metrics(cost=math.nextafter(MAX_OOF_HOLDOUT_COST_GAP, 1.0), oof_cost=0.0)
-    refusals = PromotionGuard().refusals(candidate, champion=None)
+@pytest.mark.parametrize(
+    ("cost", "oof_cost"),
+    [
+        pytest.param(
+            MAX_OOF_HOLDOUT_COST_GAP + 10 * COST_GAP_ROUNDING_TOLERANCE, 0.0, id="au_dela_de_la_tolerance"
+        ),
+        pytest.param(0.5301, 0.48, id="ecart_0_0501"),
+        pytest.param(0.4299, 0.48, id="ecart_0_0501_holdout_meilleur"),
+    ],
+)
+def test_guard_refuses_gap_above_limit(cost: float, oof_cost: float) -> None:
+    refusals = PromotionGuard().refusals(metrics(cost=cost, oof_cost=oof_cost), champion=None)
     assert len(refusals) == 1 and "écart" in refusals[0]
 
 
