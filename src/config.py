@@ -90,7 +90,9 @@ COST_FP = read_cost(os.environ, "COST_FP", 1.0)  # bon client refusé (marge per
 # ROC-AUC du premier du challenge Kaggle : au-delà, suspecter une fuite ou un surapprentissage
 AUC_SUSPICION_THRESHOLD = 0.82
 # Écart toléré entre coût moyen OOF et coût moyen du jeu d'évaluation (environ 10 % du coût
-# observé, 0,48) : au-delà, instabilité ou fuite à expliquer avant toute promotion.
+# observé, 0,48) : au-delà, instabilité ou fuite à expliquer avant toute promotion. Seuil
+# absolu : un écart égal à la limite est accepté, y compris quand l'arrondi flottant le fait
+# paraître supérieur (tolérance COST_GAP_ROUNDING_TOLERANCE de src/modeling/registry.py).
 # Hypothèse à calibrer sur la dispersion du coût entre les plis de validation croisée.
 MAX_OOF_HOLDOUT_COST_GAP = 0.05
 
