@@ -27,9 +27,10 @@ TRACKED_LIBRARIES = ("mlflow", "scikit-learn", "lightgbm", "pandas", "numpy", "s
 UNKNOWN = "inconnu"
 # Tag de provenance : le run vient-il d'un code non commité ? Lu par la garde de promotion.
 CODE_MODIFIED_TAG = "code_non_commite"
-# Valeurs de ce tag pour lesquelles le commit enregistré ne reproduit pas le run : code
-# modifié (str(True).lower()) ou état inconnu.
-NON_REPRODUCIBLE_CODE_STATES = ("true", UNKNOWN)
+# Seule valeur de ce tag qui atteste que le commit enregistré reproduit le run. La garde de
+# promotion refuse toute autre valeur : code modifié ("true"), état inconnu, tag absent ou
+# mal formé (liste blanche : une provenance non attestée n'est jamais présumée propre).
+COMMITTED_CODE_STATE = "false"
 GIT_TIMEOUT_SECONDS = 30
 
 
@@ -55,7 +56,10 @@ class RunProvenance:
 
     def tags(self) -> dict[str, str]:
         """Tags MLflow de provenance."""
-        modified = UNKNOWN if self.code_modified is None else str(self.code_modified).lower()
+        if self.code_modified is None:
+            modified = UNKNOWN
+        else:
+            modified = "true" if self.code_modified else COMMITTED_CODE_STATE
         return {
             "git_commit": self.git_commit,
             CODE_MODIFIED_TAG: modified,

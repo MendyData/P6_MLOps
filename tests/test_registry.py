@@ -66,7 +66,7 @@ def metrics(
     )
 
 
-# Tags d'une version valide, tels que les pose le notebook 04
+# Tags d'une version valide, tels que les pose le notebook 04 (provenance du run comprise)
 VALID_TAGS = {
     "holdout_roc_auc": "0.79",
     "holdout_cost_mean": "0.48",
@@ -75,6 +75,7 @@ VALID_TAGS = {
     "data_version": "abc",
     "cost_fn": "10.0",
     "cost_fp": "1.0",
+    CODE_MODIFIED_TAG: "false",
 }
 
 
@@ -155,9 +156,12 @@ def test_guard_accepts_clean_state_produced_by_provenance():
     assert PromotionGuard().refusals(metrics(code_modified=state), champion=None) == []
 
 
-def test_guard_accepts_version_registered_before_provenance_tag():
-    # Version antérieure à ce tag : la provenance reste sur le run, la garde ne bloque pas
-    assert PromotionGuard().refusals(metrics(code_modified=None), champion=None) == []
+@pytest.mark.parametrize("state", [None, "", "nan", "False", "faux"])
+def test_guard_refuses_version_without_committed_code_attestation(state):
+    # Seule l'attestation explicite « false » autorise la promotion : un tag absent, vide ou
+    # mal formé ne prouve pas que le commit enregistré reproduit le modèle
+    refusals = PromotionGuard().refusals(metrics(code_modified=state), champion=None)
+    assert len(refusals) == 1 and "non commité" in refusals[0]
 
 
 def test_guard_refuses_large_oof_holdout_gap():
@@ -280,7 +284,7 @@ def test_promote_moves_candidate_to_champion(registry):
     assert champion.tags["validation"] == "valide"
     assert PREVIOUS_CHAMPION_TAG not in champion.tags  # premier champion : rien à restaurer
     assert CANDIDATE_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
-    assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79, code_modified=None)
+    assert manager.champion_metrics() == metrics(version=str(version.version), auc=0.79)
 
 
 def _registered(manager, run_id, model_uri, tags):

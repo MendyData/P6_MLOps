@@ -24,7 +24,7 @@ from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 
 from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
-from src.tracking import CODE_MODIFIED_TAG, NON_REPRODUCIBLE_CODE_STATES
+from src.tracking import CODE_MODIFIED_TAG, COMMITTED_CODE_STATE
 
 CANDIDATE_ALIAS = "candidate"
 CHAMPION_ALIAS = "champion"
@@ -120,9 +120,10 @@ class PromotionGuard:
     prédictions out-of-fold. Contrôles sur la version seule : AUC non suspecte, serving
     validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu (refusé
     seulement s'il dépasse la limite, une égalité masquée par l'arrondi flottant étant
-    acceptée), code commité. Face à un champion construit sur les mêmes données et avec les
-    mêmes coûts métier, la comparaison porte sur le coût OOF : le jeu d'évaluation n'oriente
-    ainsi aucun choix entre versions et reste un contrôle.
+    acceptée), code commité attesté par le tag de provenance. Face au champion en place, des
+    données ou des coûts métier différents sont un motif de refus (promotion à décider
+    manuellement) ; à données et coûts identiques, la comparaison porte sur le coût OOF : le
+    jeu d'évaluation n'oriente ainsi aucun choix entre versions et reste un contrôle.
 
     Limite : le coût OOF d'une nouvelle version est celui du gagnant de sa recherche, donc
     légèrement optimiste, et la comparaison n'a pas de marge de bruit. Elle protège contre une
@@ -175,10 +176,13 @@ class PromotionGuard:
                 f"coût moyen {candidate.holdout_cost_mean:.4f} non inférieur à celui de la "
                 f"meilleure politique triviale ({candidate.baseline_cost_mean:.4f})"
             )
-        if candidate.code_modified in NON_REPRODUCIBLE_CODE_STATES:
+        # Liste blanche : seule l'attestation explicite d'un code commité est acceptée
+        if candidate.code_modified != COMMITTED_CODE_STATE:
+            state = "absent" if candidate.code_modified is None else f"= '{candidate.code_modified}'"
             reasons.append(
-                f"modèle issu d'un code non commité ou d'état inconnu ({CODE_MODIFIED_TAG} = "
-                f"{candidate.code_modified}) : le commit enregistré ne le reproduit pas"
+                f"modèle issu d'un code non commité ou de provenance non attestée "
+                f"(tag {CODE_MODIFIED_TAG} {state}) : rien ne garantit que le commit enregistré "
+                "le reproduise"
             )
         gap = abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
         if gap > self.max_cost_gap + COST_GAP_ROUNDING_TOLERANCE:
