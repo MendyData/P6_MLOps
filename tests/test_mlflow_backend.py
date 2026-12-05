@@ -155,6 +155,11 @@ class TestServerLauncher:
         assert command[command.index("--host") + 1] == "127.0.0.1"
         assert command[command.index("--artifacts-destination") + 1] == "./mlartifacts"
 
+    def test_un_seul_processus_de_travail(self) -> None:
+        """Un seul processus uvicorn : aucune socket d'écoute partagée entre processus."""
+        command = ServerLauncher(BackendStoreUri(POSTGRES_URI)).command()
+        assert command[command.index("--workers") + 1] == "1"
+
     def test_environnement_du_serveur(self) -> None:
         """Le serveur reçoit l'URI ; l'environnement de base n'est pas modifié."""
         base = {"PATH": "x"}

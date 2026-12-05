@@ -41,6 +41,11 @@ UNREADABLE_URI = "<URI illisible : format attendu postgresql://utilisateur:***@h
 # Filets de sécurité du masquage : identifiants avant « @ » et mot de passe passé en paramètre.
 CREDENTIALS_PATTERN = re.compile(r"://\S*@")
 PASSWORD_PARAMETER_PATTERN = re.compile(r"(password=)[^&\s]*", re.IGNORECASE)
+# Un seul processus de travail uvicorn au lieu des 4 que MLflow lance par défaut. Sous Windows, ces
+# processus se partagent la socket d'écoute, et une création de run est restée sans réponse ni trace
+# dans le journal du serveur (cause non établie). Le serveur n'a qu'un client, le notebook ; les
+# requêtes de l'application Flask s'exécutent dans des threads et restent donc concurrentes.
+SERVER_WORKERS = 1
 
 __all__ = [
     "BACKEND_URI_VARIABLE",
@@ -211,6 +216,7 @@ class ServerLauncher:
         return [
             sys.executable, "-m", "mlflow", "server",
             "--host", self.host, "--port", str(self.port),
+            "--workers", str(SERVER_WORKERS),
             "--serve-artifacts", "--artifacts-destination", destination,
         ]  # fmt: skip
 
