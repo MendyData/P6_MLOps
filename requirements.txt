@@ -96,7 +96,7 @@ graphql-core==3.2.14
     #   graphql-relay
 graphql-relay==3.2.0
     # via graphene
-gunicorn==26.2.0 ; sys_platform != 'win32'
+gunicorn==27.0.1 ; sys_platform != 'win32'
     # via mlflow
 h11==0.16.0
     # via uvicorn
