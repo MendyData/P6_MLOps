@@ -10,7 +10,9 @@ Clé du cache (empreinte SHA-256 de l'ensemble) :
 - les options de la validation (rééchantillonnage, échantillon de l'AUC d'entraînement) ;
 - la graine RANDOM_STATE (arrêt anticipé, sous-échantillonnage, AUC d'entraînement) ;
 - le code de src/modeling/train.py, hors présentation (src/fingerprint.py : commentaires,
-  docstrings, mise en forme et annotations de type n'invalident pas le cache) ;
+  docstrings, mise en forme et annotations de type n'invalident pas le cache), tel qu'il a
+  été chargé : une modification du fichier en cours d'exécution ne compte, comme pour le code
+  exécuté, qu'au rechargement du module ou au redémarrage du noyau ;
 - les versions de Python, scikit-learn, LightGBM, numpy et pandas.
 
 Toute modification de l'un de ces éléments produit une nouvelle clé : un résultat périmé ne
@@ -43,9 +45,8 @@ from sklearn.pipeline import Pipeline
 
 from src.cache_io import AtomicFile
 from src.config import CV_CACHE_DIR, RANDOM_STATE
-from src.fingerprint import CodeFingerprint
 from src.modeling import train
-from src.modeling.train import DEFAULT_TRAIN_AUC_SAMPLE, CVResult, Folds, cross_validate_oof
+from src.modeling.train import DEFAULT_TRAIN_AUC_SAMPLE, CVResult, Folds
 
 # Erreurs de relecture d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions.
 # Toutes conduisent à un recalcul, jamais à un échec du notebook.
@@ -92,7 +93,10 @@ class CrossValidationCache:
         cached = self._read(path)
         if cached is not None:
             return replace(cached, from_cache=True)
-        result = cross_validate_oof(
+        # Appel par le module, comme la lecture de train.CODE_FINGERPRINT dans la clé : après un
+        # rechargement de train (importlib.reload, %autoreload), le calcul et l'empreinte
+        # changent ensemble, au lieu d'un ancien calcul rangé sous la nouvelle empreinte
+        result = train.cross_validate_oof(
             pipeline, X, y, folds, resample=resample, train_auc_sample=train_auc_sample
         )
         self._write(path, result)
@@ -114,7 +118,7 @@ class CrossValidationCache:
             joblib.hash(y),
             joblib.hash(folds),
             repr((resample, train_auc_sample, RANDOM_STATE)),
-            CodeFingerprint.of_module(train),
+            train.CODE_FINGERPRINT,
             repr(
                 (
                     platform.python_version(),

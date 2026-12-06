@@ -7,6 +7,7 @@ Règle de décision : prédire 1 (refus) si P(TARGET = 1) >= seuil.
 """
 
 import re
+import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -34,6 +35,11 @@ from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.config import COST_FN, COST_FP, RANDOM_STATE
+from src.fingerprint import CodeFingerprint
+
+# Empreinte du code de ce module, calculée une fois à son chargement (clé du cache de
+# validation croisée) : elle décrit le code exécuté, même si le fichier est modifié ensuite
+CODE_FINGERPRINT = CodeFingerprint.of_module(sys.modules[__name__])
 
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)

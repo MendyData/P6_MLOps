@@ -15,7 +15,7 @@ import pytest
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from src import cache_io
+from src import cache_io, fingerprint
 from src.modeling import cv_cache
 from src.modeling.cv_cache import CrossValidationCache
 from src.modeling.train import CVResult, Folds, make_folds, make_preprocessor
@@ -47,14 +47,16 @@ def pipeline(c: float = 1.0) -> Pipeline:
 def counter(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Compte les validations croisées réellement calculées."""
     calls: list[int] = []
-    original = cv_cache.cross_validate_oof
+    original = cv_cache.train.cross_validate_oof
 
     def counting(*args: Any, **kwargs: Any) -> CVResult:
         """Délègue au calcul réel en comptant l'appel."""
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(cv_cache, "cross_validate_oof", counting)
+    # Remplacé dans le module train : le cache doit appeler le calcul par ce module (celui dont
+    # il lit l'empreinte), et non une copie liée à son import
+    monkeypatch.setattr(cv_cache.train, "cross_validate_oof", counting)
     return calls
 
 
@@ -120,10 +122,28 @@ def test_code_d_entrainement_modifie_invalide_le_cache(
     X, y = data
     cache = CrossValidationCache(tmp_path)
     cache.cross_validate(pipeline(), X, y, folds)
-    monkeypatch.setattr(cv_cache.CodeFingerprint, "of_module", lambda module: "code modifié")
+    monkeypatch.setattr(cv_cache.train, "CODE_FINGERPRINT", "code modifié")
     result = cache.cross_validate(pipeline(), X, y, folds)
     assert len(counter) == 2
     assert not result.from_cache
+
+
+def test_cle_du_code_importe_pas_du_fichier_modifie_ensuite(
+    data: Data, folds: Folds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La clé décrit le code de train.py chargé en mémoire, pas le fichier relu sur le disque.
+
+    Sinon, si train.py est modifié pendant l'exécution du notebook, un résultat calculé par
+    l'ancien code (toujours en mémoire) serait rangé sous l'empreinte du nouveau, puis relu à
+    tort par l'exécution suivante. La modification du fichier est simulée en remplaçant la
+    lecture du code source.
+    """
+    X, y = data
+    before = CrossValidationCache.key(pipeline(), X, y, folds, False, 100)
+    monkeypatch.setattr(fingerprint.inspect, "getsource", lambda module: "code_modifie = 1\n")
+    assert CrossValidationCache.key(pipeline(), X, y, folds, False, 100) == before
+    imported_source = Path(cv_cache.train.__file__).read_text(encoding="utf-8")
+    assert fingerprint.CodeFingerprint.of_source(imported_source) == cv_cache.train.CODE_FINGERPRINT
 
 
 def test_version_de_bibliotheque_modifiee_invalide_le_cache(

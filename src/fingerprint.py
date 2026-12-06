@@ -110,5 +110,11 @@ class CodeFingerprint:
 
     @classmethod
     def of_module(cls, module: ModuleType) -> str:
-        """Empreinte du code source d'un module importé."""
+        """Empreinte du code source d'un module importé, relu sur le disque au moment de l'appel.
+
+        Le fichier a pu changer depuis l'import, alors que l'ancien code reste en mémoire :
+        pour décrire le code réellement exécuté, un module calcule son empreinte une seule fois,
+        à son chargement (constante ``CODE_FINGERPRINT`` de src/modeling/train.py et
+        src/explain.py), et les clés de cache lisent cette constante.
+        """
         return cls.of_source(inspect.getsource(module))

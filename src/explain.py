@@ -45,6 +45,10 @@ from src.fingerprint import CodeFingerprint
 
 logger = logging.getLogger(__name__)
 
+# Empreinte du code de ce module, calculée une fois à son chargement (clé du cache SHAP) :
+# elle décrit le code exécuté, même si le fichier est modifié ensuite
+CODE_FINGERPRINT = CodeFingerprint.of_module(sys.modules[__name__])
+
 # Tolérance du contrôle d'additivité (log-odds) : erreurs d'arrondi du calcul en flottants
 ADDITIVITY_TOLERANCE = 1e-6
 # Nombre de demandes d'une explication globale soumises au contrôle d'additivité
@@ -238,7 +242,7 @@ class ShapExplainer:
             joblib.hash(self._pipeline),
             joblib.hash(X),
             repr({"explainer": "TreeExplainer", "output": "log-odds classe 1"}),
-            CodeFingerprint.of_module(sys.modules[__name__]),
+            CODE_FINGERPRINT,
             repr((shap.__version__, lightgbm.__version__, sklearn.__version__, np.__version__)),
         ]
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:32]

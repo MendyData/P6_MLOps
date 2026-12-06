@@ -17,7 +17,7 @@ from lightgbm import LGBMClassifier
 from matplotlib.figure import Figure
 from sklearn.pipeline import Pipeline
 
-from src import explain
+from src import explain, fingerprint
 from src.explain import ExplanationInconsistentError, GlobalExplanation, LocalExplanation, ShapExplainer
 from src.modeling.train import fit_pipeline, make_preprocessor
 from src.plots import ShapPlots
@@ -222,6 +222,23 @@ def test_cache_relu_puis_invalide(
     pd.testing.assert_frame_equal(first.data, second.data, check_dtype=False)
     assert explainer.cache_key(X.head(40)) != explainer.cache_key(X.head(41))
     assert len(list(tmp_path.glob("shap_*.npz"))) == 1
+
+
+def test_cle_du_code_importe_pas_du_fichier_modifie_ensuite(
+    lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La clé décrit le code de src/explain.py chargé en mémoire, pas le fichier relu ensuite.
+
+    La modification du fichier pendant l'exécution est simulée en remplaçant la lecture du
+    code source : la clé ne change pas, et l'empreinte figée est celle du fichier importé.
+    """
+    X, _ = credit_data
+    explainer = ShapExplainer(lgbm_pipeline)
+    before = explainer.cache_key(X.head(30))
+    monkeypatch.setattr(fingerprint.inspect, "getsource", lambda module: "code_modifie = 1\n")
+    assert explainer.cache_key(X.head(30)) == before
+    imported_source = Path(explain.__file__).read_text(encoding="utf-8")
+    assert fingerprint.CodeFingerprint.of_source(imported_source) == explain.CODE_FINGERPRINT
 
 
 def test_cache_invalide_quand_le_modele_change(
