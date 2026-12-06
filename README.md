@@ -75,6 +75,11 @@ uv sync --locked                 # environnement .venv identique au verrou uv.lo
 Copy-Item .env.example .env      # puis renseigner .env (jamais versionné)
 ```
 
+uv crée l'environnement dans `.venv`. Pour le placer ailleurs, définir `UV_PROJECT_ENVIRONMENT`
+dans la session avant toute commande uv (chemin relatif à la racine du projet, par exemple
+`$env:UV_PROJECT_ENVIRONMENT = "P6_MLOps"`) : le script de démarrage du serveur suit la même
+variable. Sans elle, uv recrée `.venv`.
+
 `.env` contient l'URI de la base PostgreSQL du serveur MLflow (`MLFLOW_BACKEND_STORE_URI`), lue
 par le seul processus serveur, et, si besoin, le token Kaggle et les coûts `COST_FN` / `COST_FP`
 (10 et 1 par défaut).

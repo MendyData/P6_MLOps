@@ -10,6 +10,8 @@
     3. démarre « mlflow server » sur http://127.0.0.1:5000, artefacts dans mlartifacts/.
        L'URI de la base est transmise au seul processus serveur, par son environnement :
        elle n'apparaît ni dans la ligne de commande ni dans les journaux.
+    Interpréteur : celui de l'environnement du projet, choisi comme le fait uv (variable
+    UV_PROJECT_ENVIRONMENT si elle est définie, sinon .venv).
 
 .EXAMPLE
     Depuis la racine du projet :
@@ -24,10 +26,17 @@ param()
 $ErrorActionPreference = "Continue"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
-$Python = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+# Même environnement que uv : le dossier désigné par UV_PROJECT_ENVIRONMENT s'il est défini
+# (un chemin relatif part de la racine du projet), sinon .venv, l'emplacement par défaut de uv.
+$Environment = if ($env:UV_PROJECT_ENVIRONMENT) { $env:UV_PROJECT_ENVIRONMENT } else { ".venv" }
+if (-not [System.IO.Path]::IsPathRooted($Environment)) {
+    $Environment = Join-Path $ProjectRoot $Environment
+}
+$Python = Join-Path $Environment "Scripts\python.exe"
 
 if (-not (Test-Path $Python)) {
-    throw "Environnement virtuel introuvable ($Python) : lancer « uv sync » depuis la racine du projet."
+    throw ("Environnement virtuel introuvable ($Python) : définir UV_PROJECT_ENVIRONMENT si l'environnement " +
+        "n'est pas dans .venv, sinon lancer « uv sync --locked » depuis la racine du projet.")
 }
 
 Set-Location $ProjectRoot
