@@ -86,9 +86,8 @@ target/
 # Mypy cache
 .mypy_cache/
 
-# Exclude virtual environment (.venv par défaut, ou dossier désigné par UV_PROJECT_ENVIRONMENT)
+# Exclude virtual environment
 .venv/
-/P6_MLOps/
 
 # Exclude trained models
 /models/
