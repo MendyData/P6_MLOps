@@ -194,6 +194,7 @@ Chargement de la version champion depuis Python :
 À chaque push et à chaque pull request vers `main`, le workflow `CI` (`.github/workflows/ci.yml`) :
 
 - vérifie le verrou des dépendances (`uv lock --check`) et installe l'environnement figé ;
+- vérifie que `requirements.txt` correspond toujours à l'export de `uv.lock` ;
 - lance ruff (règles et formatage) et mypy en mode strict sur `src/` ;
 - vérifie qu'aucun notebook publié ne contient de données individuelles ;
 - exécute les tests avec un seuil de couverture de 80 %, y compris un test d'intégration du
@@ -211,6 +212,7 @@ Depuis la racine du projet :
 | Action | Commande |
 |---|---|
 | Installer l'environnement | `uv sync --locked` |
+| Régénérer `requirements.txt` après un changement de `uv.lock` | `uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o requirements.txt` |
 | Tests et couverture | `uv run pytest --cov` |
 | Règles et formatage | `uv run ruff check src tests` ; `uv run ruff format --check src tests` |
 | Typage strict | `uv run mypy` |
