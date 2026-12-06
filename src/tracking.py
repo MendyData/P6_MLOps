@@ -34,6 +34,10 @@ COMMITTED_CODE_STATE = "false"
 GIT_TIMEOUT_SECONDS = 30
 
 
+class NotebookVersionMismatchError(RuntimeError):
+    """Le run retenu n'a pas été produit par la version actuelle du code du notebook."""
+
+
 @dataclass(frozen=True)
 class RunProvenance:
     """Version du code et de l'environnement au moment d'un run."""
@@ -93,6 +97,29 @@ class RunProvenance:
         cells = nbformat.read(notebook, as_version=4).cells
         code = "\n\x00\n".join(cell.source for cell in cells if cell.cell_type == "code")
         return hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
+
+    @classmethod
+    def require_same_notebook(cls, run_notebook_sha: object, notebook: Path) -> None:
+        """Refuse un run produit par une autre version du code du notebook.
+
+        Sans ce contrôle, le notebook 04 enregistrerait le dernier run final même si le
+        notebook 03 a changé depuis : le modèle publié ne correspondrait plus au code
+        d'entraînement publié à côté de lui. ``run_notebook_sha`` est le tag notebook_sha du
+        run tel que search_runs le renvoie : absent, il vaut None, NaN ou pd.NA, et le run est
+        refusé (provenance non attestée, comme pour la garde de promotion).
+        """
+        rerun = f"Réexécuter {notebook.name} avant d'enregistrer son modèle."
+        if not isinstance(run_notebook_sha, str) or not run_notebook_sha:
+            raise NotebookVersionMismatchError(
+                f"Le run ne porte pas d'empreinte de {notebook.name} (tag notebook_sha : "
+                f"{run_notebook_sha!r}). {rerun}"
+            )
+        current = cls.notebook_fingerprint(notebook)
+        if run_notebook_sha != current:
+            raise NotebookVersionMismatchError(
+                f"Le run vient d'une autre version de {notebook.name} (empreinte du run : "
+                f"{run_notebook_sha}, version actuelle : {current}). {rerun}"
+            )
 
     @staticmethod
     def _library_versions() -> dict[str, str]:

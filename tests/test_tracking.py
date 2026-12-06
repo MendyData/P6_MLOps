@@ -6,9 +6,17 @@ Exécution depuis la racine du projet : uv run pytest tests/test_tracking.py
 import subprocess
 from pathlib import Path
 
+import nbformat
+import pandas as pd
 import pytest
 
-from src.tracking import CODE_MODIFIED_TAG, TRACKED_CODE_PATHS, UNKNOWN, RunProvenance
+from src.tracking import (
+    CODE_MODIFIED_TAG,
+    TRACKED_CODE_PATHS,
+    UNKNOWN,
+    NotebookVersionMismatchError,
+    RunProvenance,
+)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -106,3 +114,47 @@ def test_modification_des_tests_detectee(repo: Path) -> None:
     (repo / "tests").mkdir()
     (repo / "tests" / "test_a.py").write_text("x = 1\n", encoding="utf-8")
     assert RunProvenance.collect(repo).code_modified is True
+
+
+def write_notebook(path: Path, code: str) -> Path:
+    """Notebook d'une seule cellule de code, écrit sur le disque."""
+    nbformat.write(nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(code)]), path)
+    return path
+
+
+def test_run_du_notebook_courant_accepte(tmp_path: Path) -> None:
+    """Un run dont l'empreinte est celle du notebook actuel est accepté."""
+    notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
+    RunProvenance.require_same_notebook(RunProvenance.notebook_fingerprint(notebook), notebook)
+
+
+def test_run_d_une_autre_version_du_notebook_refuse(tmp_path: Path) -> None:
+    """Le notebook a changé depuis le run : le modèle ne correspond plus au code publié."""
+    notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
+    run_sha = RunProvenance.notebook_fingerprint(notebook)
+    write_notebook(notebook, "x = 2")
+    with pytest.raises(NotebookVersionMismatchError, match=r"Réexécuter 03\.ipynb") as refused:
+        RunProvenance.require_same_notebook(run_sha, notebook)
+    assert "autre version" in str(refused.value)
+    assert run_sha in str(refused.value)
+    assert RunProvenance.notebook_fingerprint(notebook) in str(refused.value)
+
+
+@pytest.mark.parametrize("run_sha", [None, float("nan"), pd.NA, ""], ids=["absent", "nan", "na", "vide"])
+def test_run_sans_empreinte_refuse(tmp_path: Path, run_sha: object) -> None:
+    """Tag absent (None, NaN ou pd.NA dans search_runs) ou vide : provenance non attestée."""
+    notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
+    with pytest.raises(NotebookVersionMismatchError, match="ne porte pas d'empreinte"):
+        RunProvenance.require_same_notebook(run_sha, notebook)
+
+
+def test_run_d_empreinte_inconnue_refuse(tmp_path: Path) -> None:
+    """Une empreinte quelconque, différente de celle du notebook actuel, est refusée."""
+    notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
+    with pytest.raises(NotebookVersionMismatchError, match="autre version"):
+        RunProvenance.require_same_notebook("inconnu", notebook)
+
+
+def test_refus_de_provenance_est_une_erreur_d_execution() -> None:
+    """L'exception dédiée reste une RuntimeError : elle arrête le notebook comme les autres refus."""
+    assert issubclass(NotebookVersionMismatchError, RuntimeError)

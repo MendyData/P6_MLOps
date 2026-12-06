@@ -27,7 +27,10 @@ Règles du notebook 04 (registre et serving) :
 - R6 : ``THRESHOLD`` est lu depuis le run final ou la version enregistrée
   (``final_run["params.threshold"]`` ou ``tags["threshold"]``), jamais recalculé ;
 - R7 : la promotion passe par ``ModelRegistryManager.promote`` ; aucun appel direct à
-  ``set_registered_model_alias`` avec l'alias champion.
+  ``set_registered_model_alias`` avec l'alias champion ;
+- R8 : le run retenu est rapproché de la version actuelle du notebook 03 : instruction de
+  premier niveau ``RunProvenance.require_same_notebook(final_run["tags.notebook_sha"], ...)``,
+  avant tout enregistrement (``register_run_model``, ``register_model``).
 
 Chaque règle est une fonction qui renvoie la liste des violations ; elle est appliquée aux
 vrais notebooks et à des notebooks synthétiques qui la violent volontairement.
@@ -60,6 +63,11 @@ FORBIDDEN_IN_04 = TRAINING_CALLS | {THRESHOLD_SEARCH}
 # Clés sous lesquelles le notebook 03 enregistre le seuil (paramètre du run, tag de version)
 THRESHOLD_KEYS = frozenset({"params.threshold", "threshold"})
 CHAMPION_NAMES = frozenset({"CHAMPION_ALIAS"})
+# Contrôle de provenance du run (R8) : méthode, classe, tag lu ; enregistrements qu'il précède
+NOTEBOOK_CHECK = "require_same_notebook"
+PROVENANCE_CLASS = "RunProvenance"
+RUN_NOTEBOOK_TAG = "tags.notebook_sha"
+REGISTRATIONS = frozenset({"register_run_model", "register_model"})
 CHAMPION_VALUE = "champion"
 
 Cells = list[ast.Module]
@@ -334,6 +342,47 @@ class ProtocolRules:
             violations.append("aucune promotion par le gestionnaire du registre (promote)")
         return violations
 
+    @staticmethod
+    def is_run_provenance_check(statement: ast.stmt) -> bool:
+        """Instruction ``RunProvenance.require_same_notebook(...)`` qui lit le tag notebook_sha.
+
+        Seule une instruction de premier niveau de la cellule compte : placé dans un if, un try
+        ou une fonction, l'appel n'est pas garanti. Appelé sur un autre objet, ou sans le tag
+        du run en argument, il ne contrôle pas la provenance du run.
+        """
+        if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)):
+            return False
+        function = statement.value.func
+        return (
+            isinstance(function, ast.Attribute)
+            and function.attr == NOTEBOOK_CHECK
+            and isinstance(function.value, ast.Name)
+            and function.value.id == PROVENANCE_CLASS
+            and RUN_NOTEBOOK_TAG in CodeQuery.string_constants(statement.value)
+        )
+
+    @classmethod
+    def run_matches_current_notebook(cls, cells: Cells) -> list[str]:
+        """R8 : le run est rapproché du notebook 03 actuel avant tout enregistrement.
+
+        Limite de l'analyse statique : un enregistrement appelé par un alias
+        (``reg = manager.register_run_model``) n'est pas repéré.
+        """
+        checks = [
+            (position, statement.lineno)
+            for position, cell in enumerate(cells)
+            for statement in cell.body
+            if cls.is_run_provenance_check(statement)
+        ]
+        if not checks:
+            return ["le run n'est jamais rapproché du notebook 03 actuel (require_same_notebook)"]
+        return [
+            f"cellule {position} : enregistrement avant le contrôle de provenance du run"
+            for position, cell in enumerate(cells)
+            for name, call in CodeQuery.calls(cell)
+            if name in REGISTRATIONS and (position, call.lineno) < checks[0]
+        ]
+
 
 RULES_03: dict[str, Rule] = {
     "R1 évaluation après fixation": ProtocolRules.evaluation_after_freeze,
@@ -346,6 +395,7 @@ RULES_04: dict[str, Rule] = {
     "R5 ni ajustement ni choix de seuil": ProtocolRules.no_refit_nor_threshold_search,
     "R6 seuil lu dans le registre": ProtocolRules.threshold_read_from_registry,
     "R7 promotion par le gestionnaire": ProtocolRules.champion_via_manager,
+    "R8 run du notebook 03 actuel": ProtocolRules.run_matches_current_notebook,
 }
 
 
@@ -366,6 +416,8 @@ VALID_03 = (
 VALID_04 = (
     "manager = ModelRegistryManager(client, MODEL_NAME)",
     "THRESHOLD = float(final_run['params.threshold'])",
+    "RunProvenance.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)\n"
+    "version, created = manager.register_run_model(RUN_ID, MODEL_URI, tags=tags)",
     "holdout = data.evaluation.drop(columns='TARGET')\noutput = registered.predict(holdout)",
     "manager.promote(version.version, guard=PromotionGuard())",
 )
@@ -555,3 +607,55 @@ def test_promotion_absente_detectee() -> None:
     """R7 : un notebook 04 sans appel à promote ne promeut pas par le gestionnaire."""
     violations = ProtocolRules.champion_via_manager(synthetic(*VALID_04[:3]))
     assert violations == ["aucune promotion par le gestionnaire du registre (promote)"]
+
+
+# Contrôle de provenance conforme et enregistrement, réutilisés par les cas de R8
+CHECK = "RunProvenance.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)"
+REGISTER = "version, created = manager.register_run_model(RUN_ID, MODEL_URI, tags=tags)"
+NOT_CHECKED = ["le run n'est jamais rapproché du notebook 03 actuel (require_same_notebook)"]
+REGISTERED_FIRST = ["cellule 0 : enregistrement avant le contrôle de provenance du run"]
+
+
+@pytest.mark.parametrize(
+    ("sources", "expected"),
+    [
+        pytest.param((REGISTER,), NOT_CHECKED, id="controle_absent"),
+        pytest.param((REGISTER, CHECK), REGISTERED_FIRST, id="controle_apres_enregistrement"),
+        pytest.param(
+            ("manager.register_run_model(RUN_ID, MODEL_URI)\n" + CHECK,),
+            REGISTERED_FIRST,
+            id="controle_apres_dans_la_meme_cellule",
+        ),
+        pytest.param(
+            ("mlflow.register_model(MODEL_URI, MODEL_NAME)", CHECK), REGISTERED_FIRST, id="register_model"
+        ),
+        pytest.param(
+            ("manager.register_run_model(RUN_ID, MODEL_URI)", CHECK, REGISTER),
+            REGISTERED_FIRST,
+            id="un_enregistrement_sur_deux_avant",
+        ),
+        pytest.param(("if False:\n    " + CHECK, REGISTER), NOT_CHECKED, id="controle_sous_condition"),
+        pytest.param(
+            ("try:\n    " + CHECK + "\nexcept Exception:\n    pass", REGISTER), NOT_CHECKED, id="try"
+        ),
+        pytest.param(("def f():\n    " + CHECK, REGISTER), NOT_CHECKED, id="fonction_jamais_appelee"),
+        pytest.param(
+            ("other.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)", REGISTER),
+            NOT_CHECKED,
+            id="autre_objet",
+        ),
+        pytest.param(
+            ("RunProvenance.require_same_notebook(None, NOTEBOOK_03)", REGISTER),
+            NOT_CHECKED,
+            id="sans_le_tag",
+        ),
+    ],
+)
+def test_run_non_rapproche_du_notebook_03_detecte(sources: tuple[str, ...], expected: list[str]) -> None:
+    """R8 : enregistrer un run sans l'avoir rapproché du notebook 03 actuel est signalé."""
+    assert ProtocolRules.run_matches_current_notebook(synthetic(*sources)) == expected
+
+
+def test_controle_de_provenance_dans_une_cellule_anterieure_accepte() -> None:
+    """R8 : le contrôle peut précéder l'enregistrement dans une cellule antérieure."""
+    assert ProtocolRules.run_matches_current_notebook(synthetic(CHECK, REGISTER)) == []
