@@ -59,17 +59,22 @@ jobs:
 
       # requirements.txt n'est qu'un export de uv.lock (sans les dépendances de développement) :
       # modifié à la main ou par un outil qui l'édite comme un fichier indépendant, il diverge du
-      # verrou sans qu'aucun autre contrôle le voie, car la CI installe tout avec uv. Seules les
-      # lignes de paquets sont comparées : les commentaires (en-tête, « # via ») peuvent changer
-      # de forme d'une version d'uv à l'autre sans changer le contenu. L'export est redirigé plutôt
-      # qu'écrit par -o, qui le recopierait en entier dans le journal.
+      # verrou sans qu'aucun autre contrôle le voie, car la CI installe tout avec uv. Seuls les
+      # couples « paquet==version » sont comparés : la CI prend la dernière version d'uv, et deux
+      # versions d'uv écrivent différemment le même contenu, dans les commentaires (en-tête,
+      # « # via ») comme dans les marqueurs d'environnement (uv 0.12 et 0.13 n'écrivent pas de la
+      # même façon, pour numba et llvmlite, des conditions de plateforme pourtant équivalentes).
+      # L'export est redirigé plutôt qu'écrit par -o, qui le recopierait en entier dans le journal.
       - name: requirements.txt identique à l'export de uv.lock
         shell: bash
         run: |
           uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt \
             > "$RUNNER_TEMP/requirements-attendu.txt"
-          if ! diff <(grep -v '^[[:space:]]*#' requirements.txt) \
-                    <(grep -v '^[[:space:]]*#' "$RUNNER_TEMP/requirements-attendu.txt"); then
+          # Lignes « paquet==version » triées : sans commentaires, marqueurs ni lignes vides
+          paquets() {
+            grep -v '^[[:space:]]*#' "$1" | sed -E 's/[[:space:]]*;.*$//' | grep -v '^[[:space:]]*$' | sort
+          }
+          if ! diff <(paquets requirements.txt) <(paquets "$RUNNER_TEMP/requirements-attendu.txt"); then
             echo "::error file=requirements.txt::requirements.txt ne correspond plus à uv.lock : le régénérer avec « uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o requirements.txt »"
             exit 1
           fi
