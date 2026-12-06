@@ -5,8 +5,10 @@
 #   2. Tests et couverture    : confidentialité des notebooks, tests unitaires, métier, MLflow
 #                               (base PostgreSQL jetable) et SHAP sur données synthétiques,
 #                               couverture minimale de 80 %.
-#   3. Sécurité des dépendances : audit des vulnérabilités connues du verrou (pip-audit) et,
-#                               sur une pull request, revue des dépendances ajoutées.
+#   3. Sécurité des dépendances : audit des vulnérabilités connues du verrou (pip-audit).
+#
+# Projet individuel, sans pull request : la CI se lance à chaque push, sur toutes les branches,
+# et les dépendances se mettent à jour à la demande (uv lock --upgrade-package).
 #
 # Ce que la CI ne fait pas, volontairement : entraîner le modèle, lancer la validation croisée
 # complète, calculer SHAP sur les vraies données ou lire le holdout. Les données Kaggle ne sont
@@ -21,8 +23,6 @@ name: CI
 on:
   push:
     branches: ["**"]
-  pull_request:
-    branches: [main]
   workflow_call:
   workflow_dispatch:
 
@@ -178,11 +178,3 @@ jobs:
         run: |
           uv export --frozen --no-hashes --no-emit-project --format requirements-txt -o requirements-audit.txt
           uvx pip-audit==2.10.1 -r requirements-audit.txt --disable-pip --no-deps --progress-spinner off
-
-      # Sur une pull request : bloque l'ajout d'une dépendance porteuse d'une vulnérabilité
-      # de sévérité HIGH ou CRITICAL (comparaison des manifestes entre main et la branche).
-      - name: Revue des dépendances ajoutées
-        if: github.event_name == 'pull_request'
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
-        with:
-          fail-on-severity: high

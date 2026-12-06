@@ -56,7 +56,7 @@ et l'acceptation préalable du règlement de la compétition sur Kaggle).
 ├── tests/                  tests pytest (métier, données, MLflow, SHAP, serving, notebooks)
 ├── scripts/start_mlflow_server.ps1
 ├── reports/                notebooks exécutés archivés
-├── .github/                intégration continue (CI), livraison (CD), Dependabot
+├── .github/                intégration continue (CI), livraison (CD)
 ├── pyproject.toml, uv.lock dépendances déclarées et figées
 ├── requirements.txt        export de uv.lock, sans les dépendances de développement
 └── .env.example            modèle de configuration locale
@@ -191,7 +191,7 @@ Chargement de la version champion depuis Python :
 
 ## Qualité et intégration continue
 
-À chaque push et à chaque pull request vers `main`, le workflow `CI` (`.github/workflows/ci.yml`) :
+À chaque push, sur toutes les branches, le workflow `CI` (`.github/workflows/ci.yml`) :
 
 - vérifie le verrou des dépendances (`uv lock --check`) et installe l'environnement figé ;
 - vérifie que `requirements.txt` correspond toujours à l'export de `uv.lock` ;
@@ -199,7 +199,7 @@ Chargement de la version champion depuis Python :
 - vérifie qu'aucun notebook publié ne contient de données individuelles ;
 - exécute les tests avec un seuil de couverture de 80 %, y compris un test d'intégration du
   serveur MLflow sur PostgreSQL ;
-- audite les dépendances (pip-audit) et les nouvelles dépendances des pull requests.
+- audite les vulnérabilités connues des dépendances figées (pip-audit).
 
 Le workflow `CD` (`.github/workflows/cd.yml`), déclenché sur `main` et sur les étiquettes
 `vX.Y.Z`, relance la CI, construit et vérifie une archive de livraison, puis, pour une étiquette
@@ -212,6 +212,7 @@ Depuis la racine du projet :
 | Action | Commande |
 |---|---|
 | Installer l'environnement | `uv sync --locked` |
+| Mettre à jour une dépendance | `uv lock --upgrade-package <paquet>`, puis `uv sync --locked` et régénérer `requirements.txt` |
 | Régénérer `requirements.txt` après un changement de `uv.lock` | `uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o requirements.txt` |
 | Tests et couverture | `uv run pytest --cov` |
 | Règles et formatage | `uv run ruff check src tests` ; `uv run ruff format --check src tests` |
