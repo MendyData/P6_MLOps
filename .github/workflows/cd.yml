@@ -1,0 +1,140 @@
+# Livraison continue du pipeline de scoring, distincte de l'intégration continue.
+#
+#   push sur main      : CI complète, puis construction et vérification de l'archive de
+#                        livraison, conservée comme artefact du workflow. Aucune publication.
+#   étiquette vX.Y.Z   : CI complète, vérification que l'étiquette pointe sur un commit de
+#                        main, archive vérifiée, puis publication de la release GitHub après
+#                        approbation manuelle (environnement « release »).
+#
+# Périmètre assumé : la livraison porte sur le pipeline (code, tests, notebooks publiés,
+# dépendances figées). Le modèle et le Model Registry restent sur le serveur MLflow local
+# (PostgreSQL + mlartifacts/) et les données Kaggle ne sont pas redistribuables : ce workflow
+# ne lit ni ne modifie le registre réel, et ne promeut aucun modèle. La promotion
+# candidate -> champion reste manuelle, contrôlée par PromotionGuard (notebook 04).
+name: CD
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false  # une livraison commencée n'est jamais interrompue
+
+jobs:
+  ci:
+    name: Intégration continue
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Archive de livraison vérifiée
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      archive: ${{ steps.build.outputs.archive }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0  # historique complet : nécessaire pour situer l'étiquette par rapport à main
+          persist-credentials: false
+
+      - name: Une étiquette de version doit pointer sur un commit de main
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::L'étiquette $GITHUB_REF_NAME ne pointe pas sur un commit de main"
+            exit 1
+          fi
+
+      - name: Construction de l'archive
+        id: build
+        run: |
+          version="${GITHUB_REF_NAME//\//-}"
+          archive="p6-mlops-${version}-${GITHUB_SHA::7}.zip"
+          zip -r "$archive" README.md LICENCE pyproject.toml uv.lock .env.example \
+            src tests scripts notebooks/*.ipynb reports -x "*/__pycache__/*" "reports/local/*"
+          sha256sum "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Vérification de l'archive (contenu, confidentialité, empreinte)
+        env:
+          ARCHIVE: ${{ steps.build.outputs.archive }}
+        # pipefail explicite (clé shell et set -o) : un pipeline ne doit jamais masquer l'échec
+        # d'une de ses commandes derrière le code de sortie de la dernière.
+        shell: bash
+        run: |
+          set -o pipefail
+          sha256sum --check "$ARCHIVE.sha256"
+          mkdir verification && unzip -q "$ARCHIVE" -d verification
+          for required in pyproject.toml uv.lock src/modeling/predict.py src/modeling/registry.py; do
+            test -f "verification/$required" || { echo "::error::$required absent de l'archive"; exit 1; }
+          done
+          # Aucun secret ni donnée : pas de .env, pas de données, pas d'artefacts MLflow.
+          # La liste est produite hors de la condition : dans un « if », ni -e ni pipefail ne
+          # font échouer l'étape, et un échec de unzip y serait lu comme « aucun fichier interdit ».
+          contenu="$(unzip -Z1 "$ARCHIVE")"
+          if grep -E '(^|/)\.env$|^data/|^mlartifacts/|\.parquet$|\.csv$' <<< "$contenu"; then
+            echo "::error::Fichier interdit dans l'archive"
+            exit 1
+          fi
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          # Pas de cache dans un job qui produit l'archive livrée (empoisonnement de cache)
+          enable-cache: false
+
+      - name: Aucune donnée individuelle dans les notebooks livrés
+        # Contrôle sur les fichiers extraits de l'archive, pas sur le dépôt
+        run: |
+          shopt -s globstar nullglob
+          uv sync --locked
+          uv run python -m src.notebook_privacy --check verification/notebooks/*.ipynb verification/reports/**/*.ipynb
+
+      - name: Archive conservée comme artefact du workflow
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: livraison
+          path: |
+            ${{ steps.build.outputs.archive }}
+            ${{ steps.build.outputs.archive }}.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+  release:
+    name: Publication de la version
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Environnement protégé : la publication attend l'approbation manuelle configurée dans
+    # Settings > Environments > release (réviseur requis).
+    environment: release
+    # Seul job en écriture : « gh release create » crée la release et téléverse l'archive et
+    # son empreinte, ce qui exige contents: write. Les autres jobs restent en lecture seule
+    # (permissions par défaut du workflow).
+    permissions:
+      contents: write
+    steps:
+      - name: Récupération de l'archive vérifiée
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: livraison
+
+      - name: Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARCHIVE: ${{ needs.package.outputs.archive }}
+        run: |
+          sha256sum --check "$ARCHIVE.sha256"
+          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" "$ARCHIVE.sha256" \
+            --verify-tag \
+            --title "P6 MLOps ${GITHUB_REF_NAME}" \
+            --notes "Pipeline de scoring crédit : code, tests et notebooks exécutés (sorties à données individuelles retirées), dépendances figées (uv.lock). Commit ${GITHUB_SHA}. Le modèle reste dans le Model Registry du serveur MLflow local : aucune promotion n'est faite par cette publication."

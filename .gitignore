@@ -86,11 +86,37 @@ target/
 # Mypy cache
 .mypy_cache/
 
-# Exclude virtual environment
+# Exclude virtual environment (.venv par défaut, ou dossier désigné par UV_PROJECT_ENVIRONMENT)
 .venv/
+/P6_MLOps/
 
 # Exclude trained models
 /models/
 
-# exclude data from source control by default
-# /data/
+# exclude data from source control (keep folder structure via .gitkeep)
+/data/**/*
+!/data/**/
+!/data/**/.gitkeep
+
+
+# Identifiants Kaggle
+.kaggle/
+kaggle.json
+
+# Prompt Claude
+contexte.md
+CLAUDE.md
+
+# Documentation de travail locale (décisions, rétrospective)
+/docs/
+
+# MLflow : artefacts locaux (mlflow.db est déjà couvert par *.db)
+/mlruns/
+
+# Archives locales (anciens notebooks, ancien suivi MLflow)
+/archive/
+
+# Artefacts du serveur MLflow (modèles, graphiques), stockés hors Git
+/mlartifacts/
+# Notebooks exécutés complets (sorties à données individuelles) : livrable local, jamais publié
+/reports/local/

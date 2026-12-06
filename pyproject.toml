@@ -1,5 +1,86 @@
 [project]
 name = "p6-mlops"
 version = "0.1.0"
-requires-python = ">=3.11"
-dependencies = []
+# 3.11.5 minimum : soupsieve (via nbconvert) n'est corrigé des avis GHSA-mmhr-3c5m-f64f et
+# GHSA-6655-6qjp-jx7x qu'à partir de la 4.0.0, qui exige Python >= 3.11.5. Avec ">=3.11", le
+# verrou universel gardait soupsieve 2.10, vulnérable, pour Python 3.11.0 à 3.11.4.
+requires-python = ">=3.11.5"
+dependencies = [
+    "kagglehub>=1.0.3",
+    "lightgbm>=4.7.0",
+    "matplotlib>=3.11.2",
+    "mlflow>=3.18.0",
+    "nbformat>=5.10",
+    "pandas>=3.1.2",
+    "psycopg[binary]>=3.3.9",
+    "pyarrow>=26.0.1",
+    "python-dotenv>=1.2.4",
+    "scikit-learn>=1.9.1",
+    "seaborn>=0.13.2",
+    "shap>=0.51.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Installe src/ en mode éditable : `from src.config import ...` marche partout,
+# y compris depuis notebooks/, sans bricoler sys.path.
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "ipywidgets>=8.1.9",
+    "mypy>=2.4.1",
+    "nbconvert>=7.17.2",
+    "pandas-stubs>=3.1.2.261202",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+]
+
+# --- Qualité du code ---------------------------------------------------------
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = ["notebooks", "reports"]
+
+[tool.ruff.lint]
+# Erreurs, imports, modernisation, bugs probables, simplifications, pylint (avertissements)
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "PLW", "RUF"]
+# RUF001-003 : les caractères typographiques français (apostrophe, espaces) sont voulus
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+strict = true
+warn_unreachable = true
+# Fonctions de bibliothèques non annotées (pas de stubs publiés) appelables depuis du code typé
+untyped_calls_exclude = ["nbformat", "mlflow"]
+# Bibliothèques sans annotations de type publiées
+[[tool.mypy.overrides]]
+module = ["sklearn.*", "lightgbm.*", "shap.*", "joblib.*", "kagglehub.*", "seaborn.*"]
+ignore_missing_imports = true
+
+# PythonModel de MLflow n'est pas annoté : la sous-classe CreditScoringModel l'accepte
+[[tool.mypy.overrides]]
+module = ["src.modeling.predict"]
+disallow_subclassing_any = false
+
+# --- Tests ---------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: démarre un serveur ou une base (plus lent)"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_empty = true

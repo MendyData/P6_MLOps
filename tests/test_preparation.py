@@ -1,0 +1,203 @@
+"""Tests de la préparation : téléchargement, séparation du holdout et statut des échéances.
+
+Le téléchargement est testé avec un faux module kagglehub : aucun accès réseau, aucun
+identifiant Kaggle lu (setup_kaggle_auth est remplacé).
+Exécution depuis la racine du projet : uv run pytest
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import requests
+from kagglehub.exceptions import KaggleApiHTTPError
+
+import src.dataset
+from src.config import COMPETITION
+from src.dataset import download_data, split_holdout
+from src.features import installments_features, instalment_status
+
+
+@dataclass
+class FakeKagglehub:
+    """Remplaçant de kagglehub : enregistre les appels et exécute un comportement imposé."""
+
+    behaviour: Callable[[Path], None]
+    calls: list[dict[str, object]] = field(default_factory=list)
+
+    def competition_download(self, competition: str, output_dir: str, force_download: bool) -> str:
+        """Simule le téléchargement dans ``output_dir`` et renvoie ce dossier."""
+        self.calls.append({"competition": competition, "output_dir": output_dir, "force": force_download})
+        self.behaviour(Path(output_dir))
+        return output_dir
+
+
+@dataclass
+class DownloadSandbox:
+    """Dossiers temporaires substitués à data/raw et compteur d'appels d'authentification."""
+
+    raw_dir: Path
+    competition_dir: Path
+    auth_calls: list[None]
+
+
+@pytest.fixture
+def download_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DownloadSandbox:
+    """Redirige download_data vers des dossiers temporaires, sans lire aucun identifiant."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    competition_dir = raw_dir / COMPETITION
+    auth_calls: list[None] = []
+    monkeypatch.setattr(src.dataset, "RAW_DATA_DIR", raw_dir)
+    monkeypatch.setattr(src.dataset, "COMPETITION_DIR", competition_dir)
+    monkeypatch.setattr(src.dataset, "setup_kaggle_auth", lambda: auth_calls.append(None))
+    return DownloadSandbox(raw_dir, competition_dir, auth_calls)
+
+
+def _install_fake(monkeypatch: pytest.MonkeyPatch, behaviour: Callable[[Path], None]) -> FakeKagglehub:
+    """Remplace le module kagglehub utilisé par src.dataset par un faux."""
+    fake = FakeKagglehub(behaviour)
+    monkeypatch.setattr(src.dataset, "kagglehub", fake)
+    return fake
+
+
+def _http_error(status_code: int | None) -> KaggleApiHTTPError:
+    """Erreur HTTP Kaggle avec le code donné (None : erreur sans réponse)."""
+    if status_code is None:
+        return KaggleApiHTTPError("erreur sans réponse")
+    response = requests.Response()
+    response.status_code = status_code
+    return KaggleApiHTTPError(f"erreur {status_code}", response=response)
+
+
+def _raise(error: Exception) -> Callable[[Path], None]:
+    """Comportement de téléchargement qui lève ``error``."""
+
+    def behaviour(_: Path) -> None:
+        """Lève l'erreur imposée."""
+        raise error
+
+    return behaviour
+
+
+def test_download_data_ne_retelecharge_pas_des_fichiers_presents(
+    download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """application_train.csv déjà présent : ni authentification ni appel à Kaggle."""
+    (download_sandbox.raw_dir / "application_train.csv").write_text("SK_ID_CURR\n1\n", encoding="utf-8")
+    fake = _install_fake(monkeypatch, _raise(AssertionError("téléchargement inattendu")))
+
+    assert download_data() == download_sandbox.raw_dir
+    assert fake.calls == [] and download_sandbox.auth_calls == []
+
+
+def test_download_data_deplace_les_csv_dans_data_raw(
+    download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Téléchargement forcé : les CSV du sous-dossier de compétition sont déplacés dans data/raw."""
+    (download_sandbox.raw_dir / "application_train.csv").write_text("ancien\n", encoding="utf-8")
+
+    def write_files(output_dir: Path) -> None:
+        """Simule l'archive décompressée : deux CSV et un fichier non CSV."""
+        (output_dir / "application_train.csv").write_text("nouveau\n", encoding="utf-8")
+        (output_dir / "bureau.csv").write_text("SK_ID_CURR\n", encoding="utf-8")
+        (output_dir / "LISEZMOI.txt").write_text("ignoré\n", encoding="utf-8")
+
+    fake = _install_fake(monkeypatch, write_files)
+
+    assert download_data(force=True) == download_sandbox.raw_dir
+    assert fake.calls == [
+        {"competition": COMPETITION, "output_dir": str(download_sandbox.competition_dir), "force": True}
+    ]
+    assert download_sandbox.auth_calls == [None]
+    assert (download_sandbox.raw_dir / "application_train.csv").read_text(encoding="utf-8") == "nouveau\n"
+    assert (download_sandbox.raw_dir / "bureau.csv").exists()
+    assert not (download_sandbox.raw_dir / "LISEZMOI.txt").exists()
+    assert sorted(p.name for p in download_sandbox.competition_dir.iterdir()) == ["LISEZMOI.txt"]
+
+
+def test_download_data_403_explique_l_acceptation_du_reglement(
+    download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refus 403 : PermissionError explicite pointant vers le règlement, sans trace HTTP chaînée."""
+    _install_fake(monkeypatch, _raise(_http_error(403)))
+
+    with pytest.raises(PermissionError, match=rf"403.*competitions/{COMPETITION}/rules") as excinfo:
+        download_data()
+
+    assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__
+    assert not (download_sandbox.raw_dir / "application_train.csv").exists()
+
+
+@pytest.mark.parametrize("status_code", [401, 500, None])
+def test_download_data_propage_les_autres_erreurs_http(
+    download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch, status_code: int | None
+) -> None:
+    """Toute autre erreur HTTP (ou sans réponse) est propagée telle quelle."""
+    error = _http_error(status_code)
+    _install_fake(monkeypatch, _raise(error))
+
+    with pytest.raises(KaggleApiHTTPError) as excinfo:
+        download_data()
+
+    assert excinfo.value is error
+
+
+def test_split_holdout_is_reproducible_disjoint_and_stratified():
+    # 1 000 demandes, 8 % de défauts : même résultat à chaque appel, parties disjointes,
+    # taux de défaut conservé dans les deux parties (stratification)
+    ids = pd.Series(np.arange(100_000, 101_000))
+    target = pd.Series((np.arange(1_000) % 25 < 2).astype(int))
+    dev, holdout = split_holdout(ids, target)
+    dev_again, holdout_again = split_holdout(ids, target)
+
+    assert np.array_equal(holdout, holdout_again) and np.array_equal(dev, dev_again)
+    assert len(np.intersect1d(dev, holdout)) == 0 and len(dev) + len(holdout) == 1_000
+    assert len(holdout) == 200
+    rate = target.set_axis(ids)
+    assert rate[holdout].mean() == rate[dev].mean() == 0.08
+
+
+def _payments(rows):
+    """Table installments_payments minimale : une ligne par paiement."""
+    columns = [
+        "SK_ID_CURR",
+        "SK_ID_PREV",
+        "NUM_INSTALMENT_VERSION",
+        "NUM_INSTALMENT_NUMBER",
+        "DAYS_INSTALMENT",
+        "AMT_INSTALMENT",
+        "DAYS_ENTRY_PAYMENT",
+        "AMT_PAYMENT",
+    ]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def test_instalment_status_covers_each_case():
+    payments = _payments(
+        [
+            # échéance 1 : payée en deux fois, à temps ; en flottants, 0.1 + 0.7 < 0.8 (écart d'arrondi)
+            (1, 10, 1, 1, -100, 0.8, -105, 0.1),
+            (1, 10, 1, 1, -100, 0.8, -101, 0.7),
+            # échéance 2 : payée intégralement, en retard
+            (1, 10, 1, 2, -70, 50.0, -60, 50.0),
+            # échéance 3 : payée à moitié
+            (1, 10, 1, 3, -40, 50.0, -40, 25.0),
+            # échéance 4 : aucun paiement enregistré
+            (1, 10, 1, 4, -10, 50.0, np.nan, np.nan),
+            # échéance 5 : due après la demande
+            (1, 10, 1, 5, 20, 50.0, np.nan, np.nan),
+        ]
+    )
+    status = instalment_status(payments).sort_values("due_day")["status"].tolist()
+    assert status == ["a_temps", "en_retard", "partielle", "sans_paiement", "non_echue"]
+
+    # Agrégats : calculés sur les 4 échéances échues, chacune dans une seule part
+    agg = installments_features(payments).loc[1]
+    assert agg["INST_COUNT"] == 4
+    assert agg["INST_LATE_SHARE"] == agg["INST_PARTIAL_SHARE"] == 0.25
+    assert agg["INST_UNPAID_COUNT"] == 1
+    assert agg["INST_DAYS_LATE_MAX"] == 10
