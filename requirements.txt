@@ -168,7 +168,7 @@ narwhals==2.30.0
     #   scikit-learn
 nbformat==5.11.1
     # via p6-mlops
-numba==0.53.1 ; python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'darwin'
+numba==0.68.1 ; python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'darwin'
     # via shap
 numba==0.68.1 ; (python_full_version < '3.12' and platform_machine != 'x86_64') or (python_full_version < '3.12' and sys_platform != 'darwin')
     # via shap
