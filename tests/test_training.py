@@ -135,6 +135,101 @@ def test_arret_anticipe_lightgbm_sans_ligne_de_validation(
     assert len(result.best_iterations) == len(folds)
 
 
+def lightgbm_pipeline(**params: object) -> Pipeline:
+    """LightGBM déterministe dont le nombre d'arbres est fixé par l'arrêt anticipé."""
+    from lightgbm import LGBMClassifier
+
+    base: dict[str, object] = {
+        "n_estimators": 3_000,
+        "learning_rate": 0.05,
+        "random_state": 0,
+        "verbose": -1,
+        "deterministic": True,
+        "force_col_wise": True,
+    }
+    model = LGBMClassifier(**{**base, **params})
+    return Pipeline([("pre", make_preprocessor(scale=False)), ("model", model)])
+
+
+@pytest.fixture(scope="module")
+def logloss_stalls_first() -> tuple[pd.DataFrame, pd.Series]:
+    """20 000 demandes, environ 8 % de défauts, sans pondération des classes.
+
+    Sur l'échantillon d'arrêt, la logloss cesse de progresser bien avant l'AUC : avec les deux
+    métriques comme critère, c'est elle qui fixerait le nombre d'arbres.
+    """
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(20_000, 20)), columns=[f"v{i}" for i in range(20)])
+    y = pd.Series((X["v0"] + 0.3 * X["v1"] + rng.normal(size=20_000) > 2.0).astype(int))
+    return X, y
+
+
+def test_arret_anticipe_decide_par_la_seule_auc(logloss_stalls_first) -> None:
+    """Le nombre d'arbres retenu est celui de la meilleure AUC, même si la logloss stagne avant."""
+    X, y = logloss_stalls_first
+    rounds = 50
+    model = fit_pipeline(lightgbm_pipeline(), X, y, early_stopping_rounds=rounds)[-1]
+
+    curves = next(iter(model.evals_result_.values()))
+    auc, logloss = np.asarray(curves["auc"]), np.asarray(curves["binary_logloss"])
+    # first_metric_only suit la première métrique évaluée : elle doit être l'AUC
+    assert next(iter(curves)) == train.EARLY_STOPPING_METRIC
+    # Scénario discriminant : la meilleure logloss précède la meilleure AUC
+    assert np.argmin(logloss) < np.argmax(auc)
+    assert model.best_iteration_ == np.argmax(auc) + 1
+    # Arrêt déclenché par l'AUC : exactement `rounds` arbres sans amélioration après la meilleure
+    assert len(auc) == model.best_iteration_ + rounds
+
+
+def test_logloss_declaree_dans_le_modele_ne_decide_pas_de_l_arret(logloss_stalls_first) -> None:
+    """metric="binary_logloss" dans le modèle : l'AUC reste la première métrique et décide seule."""
+    X, y = logloss_stalls_first
+    model = fit_pipeline(lightgbm_pipeline(metric="binary_logloss"), X, y, early_stopping_rounds=50)[-1]
+
+    auc = np.asarray(next(iter(model.evals_result_.values()))["auc"])
+    assert model.best_iteration_ == np.argmax(auc) + 1
+
+
+def test_autre_metrique_avant_l_auc_refusee(logloss_stalls_first) -> None:
+    """Une métrique placée avant l'AUC dans le modèle prendrait la décision d'arrêt : refus explicite.
+
+    LightGBM ne réinsère pas l'AUC déjà présente dans metric : first_metric_only suivrait alors la
+    logloss sans erreur, et le nombre d'arbres ne correspondrait plus au critère enregistré.
+    """
+    X, y = logloss_stalls_first
+    pipeline = lightgbm_pipeline(metric=["binary_logloss", "auc"])
+    with pytest.raises(ValueError, match="binary_logloss"):
+        fit_pipeline(pipeline, X, y, early_stopping_rounds=50)
+
+
+def test_reglages_d_arret_journalises_identiques_a_ceux_de_l_entrainement(
+    logloss_stalls_first, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Les réglages enregistrés dans MLflow sont ceux que fit_pipeline applique réellement."""
+    X, y = logloss_stalls_first
+    applied: dict[str, object] = {}
+    original_split, original_stopping = train.train_test_split, train.lgb.early_stopping
+
+    def split_spy(*args, **kwargs):
+        applied["early_stopping_fraction"] = kwargs["test_size"]
+        return original_split(*args, **kwargs)
+
+    def stopping_spy(stopping_rounds: int, **kwargs):
+        applied["early_stopping_rounds"] = stopping_rounds
+        applied["first_metric_only"] = kwargs.get("first_metric_only", False)
+        return original_stopping(stopping_rounds, **kwargs)
+
+    monkeypatch.setattr(train, "train_test_split", split_spy)
+    monkeypatch.setattr(train.lgb, "early_stopping", stopping_spy)
+    model = fit_pipeline(lightgbm_pipeline(), X, y)[-1]
+
+    assert applied.pop("first_metric_only") is True
+    assert train.early_stopping_params() == {
+        **applied,
+        "early_stopping_metric": next(iter(next(iter(model.evals_result_.values())))),
+    }
+
+
 def test_plis_stratifies_respectent_le_desequilibre(data) -> None:
     """Chaque pli de validation garde le taux de défaut global (10 %) à une demande près."""
     _, y = data

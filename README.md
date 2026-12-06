@@ -127,7 +127,8 @@ uv run python -m src.notebook_privacy --redact (Get-ChildItem notebooks\*.ipynb)
   sous-échantillonnage limité aux plis d'entraînement sont comparés.
 - **Hyperparamètres** : 20 configurations LightGBM tirées au hasard (`ParameterSampler`),
   classées par coût métier moyen out-of-fold. Le nombre d'arbres est fixé par arrêt anticipé
-  (10 % du pli d'entraînement, patience de 200 itérations).
+  sur la seule AUC (10 % du pli d'entraînement, patience de 200 itérations), journalisé dans
+  MLflow pour chaque pli.
 - **Seuil de décision** : celui qui minimise le coût métier sur les prédictions out-of-fold,
   parmi les seuils de 0,005 à 0,995 (pas de 0,005) ; une probabilité supérieure ou égale au
   seuil donne la classe 1.

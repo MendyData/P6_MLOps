@@ -53,6 +53,15 @@ DEFAULT_TRAIN_AUC_SAMPLE = 50_000
 # Colonnes interdites comme variables : la cible (fuite directe) et l'identifiant client
 FORBIDDEN_FEATURES = ("TARGET", "SK_ID_CURR")
 
+# Arrêt anticipé de LightGBM (ADR-0005). L'AUC décide seule : LightGBM évalue aussi la logloss,
+# métrique par défaut de l'objectif binaire, et sans first_metric_only la première des deux
+# métriques à stagner arrêtait l'entraînement et fixait le nombre d'arbres.
+EARLY_STOPPING_METRIC = "auc"
+# Patience : nombre d'arbres sans amélioration de l'AUC avant l'arrêt
+EARLY_STOPPING_ROUNDS = 200
+# Part des données d'entraînement réservée à l'arrêt anticipé (tirage stratifié)
+EARLY_STOPPING_FRACTION = 0.1
+
 # Étiquettes (0/1) ou probabilités : tableau numpy, série pandas ou liste
 Vector = npt.ArrayLike
 # Plis de validation croisée : couples (indices d'entraînement, indices de validation)
@@ -244,14 +253,26 @@ def make_preprocessor(scale: bool, min_frequency: int = 100) -> ColumnTransforme
 # ---------------------------------------------------------------------------
 # Entraînement d'un pipeline, avec arrêt anticipé pour LightGBM
 # ---------------------------------------------------------------------------
-def fit_pipeline(
-    pipeline: Pipeline, X: pd.DataFrame, y: pd.Series, early_stopping_rounds: int = 200
-) -> Pipeline:
-    """Entraîne le pipeline. Pour LightGBM, arrêt anticipé sur 10 % des données d'entraînement.
+def early_stopping_params() -> dict[str, str | int | float]:
+    """Réglages de l'arrêt anticipé de LightGBM, à enregistrer avec chaque run LightGBM."""
+    return {
+        "early_stopping_metric": EARLY_STOPPING_METRIC,
+        "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
+        "early_stopping_fraction": EARLY_STOPPING_FRACTION,
+    }
 
-    L'échantillon d'arrêt anticipé est tiré dans les données d'entraînement reçues (donc
-    dans le pli d'entraînement en validation croisée) : le pli de validation n'intervient
-    jamais dans l'apprentissage, y compris pour fixer le nombre d'arbres.
+
+def fit_pipeline(
+    pipeline: Pipeline,
+    X: pd.DataFrame,
+    y: pd.Series,
+    early_stopping_rounds: int = EARLY_STOPPING_ROUNDS,
+) -> Pipeline:
+    """Entraîne le pipeline. Pour LightGBM, arrêt anticipé sur l'AUC seule.
+
+    L'échantillon d'arrêt anticipé (EARLY_STOPPING_FRACTION) est tiré dans les données
+    d'entraînement reçues (donc dans le pli d'entraînement en validation croisée) : le pli de
+    validation n'intervient jamais dans l'apprentissage, y compris pour fixer le nombre d'arbres.
     """
     leaked = [column for column in FORBIDDEN_FEATURES if column in X.columns]
     if leaked:
@@ -261,18 +282,36 @@ def fit_pipeline(
         return pipeline.fit(X, y)
 
     X_fit, X_stop, y_fit, y_stop = train_test_split(
-        X, y, test_size=0.1, stratify=y, random_state=RANDOM_STATE
+        X, y, test_size=EARLY_STOPPING_FRACTION, stratify=y, random_state=RANDOM_STATE
     )
     preprocessing = pipeline[:-1].fit(X_fit, y_fit)
+    # eval_metric passe avant la métrique par défaut (logloss) : first_metric_only suit l'AUC
     model.fit(
         preprocessing.transform(X_fit),
         y_fit,
         eval_X=preprocessing.transform(X_stop),
         eval_y=y_stop,
-        eval_metric="auc",
-        callbacks=[lgb.early_stopping(early_stopping_rounds, verbose=False)],
+        eval_metric=EARLY_STOPPING_METRIC,
+        callbacks=[lgb.early_stopping(early_stopping_rounds, first_metric_only=True, verbose=False)],
     )
+    _require_stopping_metric(model)
     return pipeline
+
+
+def _require_stopping_metric(model: lgb.LGBMClassifier) -> None:
+    """Vérifie que l'arrêt anticipé a suivi EARLY_STOPPING_METRIC, première métrique évaluée.
+
+    LightGBM ne réinsère pas une métrique déjà présente dans le paramètre metric du modèle :
+    avec metric=["binary_logloss", "auc"], first_metric_only suivrait la logloss sans erreur,
+    et le nombre d'arbres ne correspondrait plus au critère enregistré dans MLflow. L'ordre réel
+    n'est connu qu'après l'entraînement (evals_result_) : le contrôle a lieu à ce moment.
+    """
+    first_metric = next(iter(next(iter(model.evals_result_.values()))))
+    if first_metric != EARLY_STOPPING_METRIC:
+        raise ValueError(
+            f"L'arrêt anticipé a suivi « {first_metric} » au lieu de « {EARLY_STOPPING_METRIC} » : "
+            f"retirer le paramètre metric du modèle ou y placer « {EARLY_STOPPING_METRIC} » en premier."
+        )
 
 
 def undersample(
