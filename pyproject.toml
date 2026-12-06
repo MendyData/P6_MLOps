@@ -1,7 +1,10 @@
 [project]
 name = "p6-mlops"
 version = "0.1.0"
-requires-python = ">=3.11"
+# 3.11.5 minimum : soupsieve (via nbconvert) n'est corrigé des avis GHSA-mmhr-3c5m-f64f et
+# GHSA-6655-6qjp-jx7x qu'à partir de la 4.0.0, qui exige Python >= 3.11.5. Avec ">=3.11", le
+# verrou universel gardait soupsieve 2.10, vulnérable, pour Python 3.11.0 à 3.11.4.
+requires-python = ">=3.11.5"
 dependencies = [
     "kagglehub>=1.0.3",
     "lightgbm>=4.7.0",

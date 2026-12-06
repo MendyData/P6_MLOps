@@ -64,7 +64,7 @@ et l'acceptation préalable du règlement de la compétition sur Kaggle).
 
 ## Environnement et installation
 
-Prérequis : Windows 11 et PowerShell (commandes ci-dessous), Python 3.11 ou plus récent,
+Prérequis : Windows 11 et PowerShell (commandes ci-dessous), Python 3.11.5 ou plus récent,
 [uv](https://docs.astral.sh/uv/), PostgreSQL avec une base et un utilisateur dédiés au serveur
 MLflow, à créer au préalable : le script de démarrage crée les tables, pas la base.
 
