@@ -38,7 +38,7 @@ jobs:
     outputs:
       archive: ${{ steps.build.outputs.archive }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0  # historique complet : nécessaire pour situer l'étiquette par rapport à main
           persist-credentials: false
@@ -85,7 +85,7 @@ jobs:
           fi
 
       - name: Installer uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           # Pas de cache dans un job qui produit l'archive livrée (empoisonnement de cache)
           enable-cache: false
