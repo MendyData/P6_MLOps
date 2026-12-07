@@ -52,6 +52,21 @@ def test_evaluate_metriques_de_decision() -> None:
     assert metrics["threshold"] == THRESHOLD
 
 
+def test_evaluate_lecture_metier_de_la_decision() -> None:
+    """Taux de refus et taux de difficultés parmi les demandes acceptées, calculés à la main."""
+    metrics = evaluate(Y_TRUE, PROBA, THRESHOLD)
+    # Refusées (p >= 0,5) : 0,9 et 0,6 -> 2 / 6 ; acceptées : 0,3 (défaut), 0,2, 0,1, 0,4 -> 1 / 4
+    assert metrics["refusal_rate"] == pytest.approx(2 / 6)
+    assert metrics["accepted_default_rate"] == pytest.approx(1 / 4)
+
+
+def test_evaluate_taux_de_defaut_des_acceptes_indefini_si_tout_est_refuse() -> None:
+    """Seuil nul : toutes les demandes sont refusées, le taux des acceptées n'est pas défini."""
+    metrics = evaluate(Y_TRUE, PROBA, threshold=0.0)
+    assert metrics["refusal_rate"] == 1.0
+    assert np.isnan(metrics["accepted_default_rate"])
+
+
 def test_evaluate_metriques_de_classement_et_probabilites() -> None:
     """ROC-AUC (paires bien ordonnées), PR-AUC et score de Brier, calculés à la main."""
     metrics = evaluate(Y_TRUE, PROBA, THRESHOLD)

@@ -26,10 +26,13 @@ dont l'identifiant n'est pas en première colonne, le JSON orienté « split » 
 valeurs dans deux listes séparées) et les sorties que le texte ne trahit pas (graphique,
 tableau stylé en HTML seul) relèvent du tag.
 
+Outil de publication, hors du code d'exécution du projet (src/) : il ne sert ni à entraîner
+ni à servir le modèle, seulement à contrôler les notebooks avant un commit (et dans la CI).
+
 Usage, depuis la racine du projet :
 
-    python -m src.notebook_privacy --check notebooks/*.ipynb    # échoue s'il reste des données
-    python -m src.notebook_privacy --redact notebooks/*.ipynb   # retire ces sorties, en place
+    uv run python scripts/notebook_privacy.py --check notebooks/*.ipynb    # échoue s'il reste des données
+    uv run python scripts/notebook_privacy.py --redact notebooks/*.ipynb   # retire ces sorties, en place
 """
 
 import argparse
@@ -279,7 +282,7 @@ def _write(path: Path, notebook: NotebookDict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Contrôle (--check) ou retrait (--redact) sur une liste de notebooks."""
-    parser = argparse.ArgumentParser(prog="python -m src.notebook_privacy", description=__doc__)
+    parser = argparse.ArgumentParser(prog="python scripts/notebook_privacy.py", description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="échoue si des données individuelles restent")
     mode.add_argument("--redact", action="store_true", help="retire ces sorties, en place")

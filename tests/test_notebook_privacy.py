@@ -9,7 +9,7 @@ from pathlib import Path
 import nbformat
 import pytest
 
-from src.notebook_privacy import PRIVATE_TAG, REDACTION_NOTE, NotebookPrivacy, main
+from notebook_privacy import PRIVATE_TAG, REDACTION_NOTE, NotebookPrivacy, main
 
 # Durée maximale d'analyse d'une longue sortie : large marge pour une machine de CI lente
 # (quelques dixièmes de seconde en temps linéaire, plusieurs dizaines en temps quadratique)
@@ -348,7 +348,7 @@ def test_ecriture_interrompue_laisse_l_original_intact(
         """Simule une erreur disque au moment du remplacement."""
         raise OSError("disque plein")
 
-    monkeypatch.setattr("src.notebook_privacy.os.replace", failing_replace)
+    monkeypatch.setattr("notebook_privacy.os.replace", failing_replace)
     with pytest.raises(OSError, match="disque plein"):
         main(["--redact", str(path)])
     assert path.read_bytes() == original

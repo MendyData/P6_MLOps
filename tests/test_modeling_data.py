@@ -1,8 +1,8 @@
 """Tests du jeu d'évaluation : holdout en exécution complète, substitut en mode de contrôle.
 
-Règle testée (ADR-0003, G-226) : en mode de contrôle, holdout.parquet n'est jamais ouvert ;
+Règle testée (docs/adr/0003) : en mode de contrôle, holdout.parquet n'est jamais ouvert ;
 le jeu d'évaluation est tiré de la partie développement, disjoint de l'échantillon d'apprentissage.
-Résumé de la règle, lisible sans ces documents : le holdout est réservé à l'évaluation finale ;
+Résumé de la règle, lisible sans ce document : le holdout est réservé à l'évaluation finale ;
 une exécution de contrôle (vérifier que la chaîne fonctionne) ne doit ni le lire ni calculer son
 empreinte, afin qu'aucune décision ne soit jamais prise en le regardant.
 Exécution depuis la racine du projet : uv run pytest tests/test_modeling_data.py

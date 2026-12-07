@@ -3,9 +3,7 @@
 Aucun calcul sur les données réelles : la CI reste rapide et n'utilise aucune donnée Kaggle.
 """
 
-import os
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -17,8 +15,8 @@ from lightgbm import LGBMClassifier
 from matplotlib.figure import Figure
 from sklearn.pipeline import Pipeline
 
-from src import explain, fingerprint
-from src.explain import ExplanationInconsistentError, GlobalExplanation, LocalExplanation, ShapExplainer
+from src import explain
+from src.explain import ExplanationInconsistentError, LocalExplanation, ShapExplainer
 from src.modeling.train import fit_pipeline, make_preprocessor
 from src.plots import ShapPlots
 
@@ -57,15 +55,10 @@ def _shift_values(monkeypatch: pytest.MonkeyPatch, shift: float) -> None:
     monkeypatch.setattr(ShapExplainer, "_shap_values", shifted)
 
 
-def _cache_file(tmp_path: Path, explainer: ShapExplainer, X: pd.DataFrame) -> Path:
-    """Chemin du fichier de cache des valeurs SHAP de X."""
-    return tmp_path / f"shap_{explainer.cache_key(X)}.npz"
-
-
 def test_dimensions_coherentes(lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]) -> None:
     """Une valeur SHAP par demande et par variable encodée ; importance décroissante et complète."""
     X, _ = credit_data
-    explanation = ShapExplainer(lgbm_pipeline, cache_dir=None).global_explanation(X.head(50))
+    explanation = ShapExplainer(lgbm_pipeline).global_explanation(X.head(50))
     encoded = lgbm_pipeline[:-1].transform(X.head(50))
     assert explanation.values.shape == encoded.shape
     assert explanation.importance.is_monotonic_decreasing
@@ -76,7 +69,7 @@ def test_dimensions_coherentes(lgbm_pipeline: Pipeline, credit_data: tuple[pd.Da
 def test_additivite_globale(lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]) -> None:
     """Valeur de base + somme des SHAP = score brut du modèle, pour chaque demande."""
     X, _ = credit_data
-    explanation = ShapExplainer(lgbm_pipeline, cache_dir=None).global_explanation(X.head(50))
+    explanation = ShapExplainer(lgbm_pipeline).global_explanation(X.head(50))
     raw = lgbm_pipeline[-1].predict_proba(lgbm_pipeline[:-1].transform(X.head(50)), raw_score=True)
     np.testing.assert_allclose(explanation.base_value + explanation.values.sum(axis=1), raw, atol=1e-6)
 
@@ -88,7 +81,7 @@ def test_additivite_avec_arret_anticipe(
     X, _ = credit_data
     model = early_stopped_pipeline[-1]
     assert 0 < model.best_iteration_ < MAX_TREES
-    explainer = ShapExplainer(early_stopped_pipeline, cache_dir=None)
+    explainer = ShapExplainer(early_stopped_pipeline)
     explanation = explainer.global_explanation(X.head(50))
     raw = model.predict_proba(early_stopped_pipeline[:-1].transform(X.head(50)), raw_score=True)
     np.testing.assert_allclose(explanation.base_value + explanation.values.sum(axis=1), raw, atol=1e-6)
@@ -103,24 +96,7 @@ def test_additivite_globale_controlee(
     X, _ = credit_data
     _shift_values(monkeypatch, 0.5)
     with pytest.raises(ExplanationInconsistentError, match="incohérente"):
-        ShapExplainer(lgbm_pipeline, cache_dir=None).global_explanation(X.head(30))
-
-
-def test_additivite_controlee_a_la_relecture_du_cache(
-    tmp_path: Path, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Un cache dont les valeurs ne correspondent plus au modèle est rejeté par le contrôle."""
-    X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path)
-    explainer.global_explanation(X.head(30))
-    path = _cache_file(tmp_path, explainer, X.head(30))
-    with np.load(path, allow_pickle=False) as stored:
-        arrays = {name: stored[name] for name in stored.files}
-    arrays["values"] = arrays["values"] + 1.0
-    with path.open("wb") as stream:
-        np.savez(stream, **arrays)
-    with pytest.raises(ExplanationInconsistentError):
-        ShapExplainer(lgbm_pipeline, cache_dir=tmp_path).global_explanation(X.head(30))
+        ShapExplainer(lgbm_pipeline).global_explanation(X.head(30))
 
 
 def test_explication_locale_coherente_avec_la_decision(
@@ -129,7 +105,7 @@ def test_explication_locale_coherente_avec_la_decision(
     """Probabilité identique à celle du pipeline, classe conforme au seuil, sens des contributions."""
     X, _ = credit_data
     row = X.iloc[[3]]
-    local = ShapExplainer(lgbm_pipeline, cache_dir=None).local_explanation(row, threshold=0.4)
+    local = ShapExplainer(lgbm_pipeline).local_explanation(row, threshold=0.4)
     assert local.probability == pytest.approx(lgbm_pipeline.predict_proba(row)[0, 1])
     assert local.prediction == int(local.probability >= 0.4)
     top = local.top(2)
@@ -149,7 +125,7 @@ def test_explication_locale_incoherente(
     X, _ = credit_data
     _shift_values(monkeypatch, 0.5)
     with pytest.raises(ExplanationInconsistentError, match="incohérente"):
-        ShapExplainer(lgbm_pipeline, cache_dir=None).local_explanation(X.iloc[[3]], threshold=0.4)
+        ShapExplainer(lgbm_pipeline).local_explanation(X.iloc[[3]], threshold=0.4)
 
 
 def test_exception_dediee_est_une_erreur_d_execution() -> None:
@@ -170,7 +146,7 @@ def test_explications_comparables_sans_erreur(
 ) -> None:
     """Les dataclasses à tableaux n'ont pas d'égalité ambiguë : comparaison par identité."""
     X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=None)
+    explainer = ShapExplainer(lgbm_pipeline)
     first = explainer.global_explanation(X.head(20))
     second = explainer.global_explanation(X.head(20))
     assert first == first
@@ -185,7 +161,7 @@ def test_explication_locale_refuse_plusieurs_demandes(
     """Une explication locale porte sur exactement une demande."""
     X, _ = credit_data
     with pytest.raises(ValueError, match="une seule demande"):
-        ShapExplainer(lgbm_pipeline, cache_dir=None).local_explanation(X.head(2), threshold=0.5)
+        ShapExplainer(lgbm_pipeline).local_explanation(X.head(2), threshold=0.5)
 
 
 def test_explainer_reutilise(
@@ -201,122 +177,17 @@ def test_explainer_reutilise(
         return original(model)
 
     monkeypatch.setattr(explain.shap, "TreeExplainer", counting)
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=None)
+    explainer = ShapExplainer(lgbm_pipeline)
     explainer.global_explanation(X.head(20))
     explainer.local_explanation(X.iloc[[0]], 0.5)
     explainer.local_explanation(X.iloc[[1]], 0.5)
     assert len(calls) == 1
 
 
-def test_cache_relu_puis_invalide(
-    tmp_path: Path, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Second calcul relu à l'identique ; d'autres données donnent une autre clé (recalcul)."""
-    X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path)
-    first = explainer.global_explanation(X.head(40))
-    second = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path).global_explanation(X.head(40))
-    assert not first.from_cache and second.from_cache
-    np.testing.assert_array_equal(first.values, second.values)
-    # Données relues avec leurs colonnes et leur index (identifiants des demandes)
-    pd.testing.assert_frame_equal(first.data, second.data, check_dtype=False)
-    assert explainer.cache_key(X.head(40)) != explainer.cache_key(X.head(41))
-    assert len(list(tmp_path.glob("shap_*.npz"))) == 1
-
-
-def test_cle_du_code_importe_pas_du_fichier_modifie_ensuite(
-    lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """La clé décrit le code de src/explain.py chargé en mémoire, pas le fichier relu ensuite.
-
-    La modification du fichier pendant l'exécution est simulée en remplaçant la lecture du
-    code source : la clé ne change pas, et l'empreinte figée est celle du fichier importé.
-    """
-    X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline)
-    before = explainer.cache_key(X.head(30))
-    monkeypatch.setattr(fingerprint.inspect, "getsource", lambda module: "code_modifie = 1\n")
-    assert explainer.cache_key(X.head(30)) == before
-    imported_source = Path(explain.__file__).read_text(encoding="utf-8")
-    assert fingerprint.CodeFingerprint.of_source(imported_source) == explain.CODE_FINGERPRINT
-
-
-def test_cache_invalide_quand_le_modele_change(
-    tmp_path: Path,
-    lgbm_pipeline: Pipeline,
-    early_stopped_pipeline: Pipeline,
-    credit_data: tuple[pd.DataFrame, pd.Series],
-) -> None:
-    """Mêmes données, autre pipeline ajusté : autre clé, valeurs recalculées pour ce modèle."""
-    X, _ = credit_data
-    first = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path)
-    other = ShapExplainer(early_stopped_pipeline, cache_dir=tmp_path)
-    assert first.cache_key(X.head(30)) != other.cache_key(X.head(30))
-    first.global_explanation(X.head(30))
-    assert not other.global_explanation(X.head(30)).from_cache
-    assert len(list(tmp_path.glob("shap_*.npz"))) == 2
-
-
-def test_cache_avec_index_non_numerique(
-    tmp_path: Path, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Un index de chaînes est relu sans pickle : le second appel provient bien du cache."""
-    X, _ = credit_data
-    sample = X.head(30).set_axis([f"demande_{i}" for i in range(30)], axis="index")
-    ShapExplainer(lgbm_pipeline, cache_dir=tmp_path).global_explanation(sample)
-    second = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path).global_explanation(sample)
-    assert second.from_cache
-    assert list(second.data.index) == list(sample.index)
-
-
-def test_cache_corrompu_recalcule(
-    tmp_path: Path, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Un fichier de cache illisible est ignoré : les valeurs sont recalculées."""
-    X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path)
-    _cache_file(tmp_path, explainer, X.head(30)).write_bytes(b"corrompu")
-    assert not explainer.global_explanation(X.head(30)).from_cache
-
-
-def test_cache_tronque_recalcule(
-    tmp_path: Path, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Une archive .npz réellement tronquée de moitié est ignorée : les valeurs sont recalculées."""
-    X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path)
-    expected = explainer.global_explanation(X.head(30))
-    path = _cache_file(tmp_path, explainer, X.head(30))
-    content = path.read_bytes()
-    path.write_bytes(content[: len(content) // 2])
-    result = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path).global_explanation(X.head(30))
-    assert not result.from_cache
-    np.testing.assert_array_equal(result.values, expected.values)
-
-
-def test_ecriture_impossible_conserve_le_resultat(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    lgbm_pipeline: Pipeline,
-    credit_data: tuple[pd.DataFrame, pd.Series],
-) -> None:
-    """Un cache verrouillé (os.replace refusé) ne fait pas perdre les valeurs calculées."""
-    X, _ = credit_data
-
-    def refuse(source: object, destination: object) -> None:
-        raise PermissionError(13, "Accès refusé")
-
-    monkeypatch.setattr(os, "replace", refuse)
-    result = ShapExplainer(lgbm_pipeline, cache_dir=tmp_path).global_explanation(X.head(30))
-    assert isinstance(result, GlobalExplanation)
-    assert result.values.shape[0] == 30
-    assert not list(tmp_path.glob("shap_*"))  # ni cache ni fichier temporaire résiduel
-
-
 def test_graphiques(lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]) -> None:
     """Les graphiques global et local sont produits sans recalcul SHAP."""
     X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=None)
+    explainer = ShapExplainer(lgbm_pipeline)
     assert isinstance(ShapPlots.beeswarm(explainer.global_explanation(X.head(30)), "global"), Figure)
     assert isinstance(ShapPlots.waterfall(explainer.local_explanation(X.iloc[[0]], 0.5), "local"), Figure)
 
@@ -326,7 +197,7 @@ def test_graphiques_figures_distinctes(
 ) -> None:
     """Chaque appel crée sa propre figure : aucun réemploi de la figure courante de pyplot."""
     X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline, cache_dir=None)
+    explainer = ShapExplainer(lgbm_pipeline)
     sample = explainer.global_explanation(X.head(30))
     first, second = ShapPlots.beeswarm(sample, "a"), ShapPlots.beeswarm(sample, "b")
     assert first is not second

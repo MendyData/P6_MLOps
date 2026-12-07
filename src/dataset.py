@@ -103,9 +103,9 @@ class ModelingData:
 
 
 class ModelingDataLoader:
-    """Seule source du jeu d'évaluation pour les notebooks 03 et 04 (ADR-0003, G-226).
+    """Seule source du jeu d'évaluation pour les notebooks 03 et 04 (docs/adr/0003).
 
-    Règle résumée, lisible sans ces documents : le holdout est réservé à l'évaluation finale
+    Règle résumée, lisible sans ce document : le holdout est réservé à l'évaluation finale
     du modèle retenu ; une exécution de contrôle, qui vérifie seulement que la chaîne
     fonctionne, ne doit ni le lire ni calculer son empreinte, afin qu'aucun choix (variables,
     hyperparamètres, seuil) ne soit jamais fait en le regardant.
@@ -145,7 +145,7 @@ class ModelingDataLoader:
         if not common.empty:
             raise ValueError(
                 f"{len(common)} demandes communes à train.parquet et holdout.parquet : "
-                "régénérer les données avec V2_02"
+                "régénérer les données avec le notebook 02"
             )
         return ModelingData(
             train=development,

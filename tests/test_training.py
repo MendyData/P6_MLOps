@@ -3,17 +3,18 @@
 Exécution depuis la racine du projet : uv run pytest tests/test_training.py
 """
 
-import inspect
-
 import numpy as np
 import pandas as pd
 import pytest
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from src.modeling import cv_cache, train
+from src.modeling import train
 from src.modeling.train import (
     FORBIDDEN_FEATURES,
+    CVResult,
+    PairedComparison,
+    business_cost,
     cross_validate_oof,
     fit_pipeline,
     make_folds,
@@ -71,7 +72,9 @@ def test_chaque_demande_a_une_prediction_out_of_fold(data) -> None:
     assert not np.isnan(result.oof).any()
     assert ((result.oof >= 0) & (result.oof <= 1)).all()
     assert len(result.fold_auc) == len(result.fold_train_auc) == 3
-    assert not result.from_cache
+    # Les positions de validation enregistrées sont celles des plis reçus
+    for recorded, (_, valid_idx) in zip(result.valid_indices, folds, strict=True):
+        np.testing.assert_array_equal(recorded, valid_idx)
 
 
 def test_validation_croisee_reproductible(credit_data: tuple[pd.DataFrame, pd.Series]) -> None:
@@ -245,14 +248,6 @@ def test_entrainement_refuse_la_cible_et_l_identifiant(data, column: str) -> Non
         fit_pipeline(pipeline(), X.assign(**{column: y}), y)
 
 
-def test_taille_d_echantillon_auc_entrainement_definie_une_seule_fois() -> None:
-    """Le cache et la validation croisée partagent la même constante, sans valeur recopiée."""
-    assert cv_cache.DEFAULT_TRAIN_AUC_SAMPLE is train.DEFAULT_TRAIN_AUC_SAMPLE
-    for function in (cross_validate_oof, cv_cache.CrossValidationCache.cross_validate):
-        default = inspect.signature(function).parameters["train_auc_sample"].default
-        assert default is train.DEFAULT_TRAIN_AUC_SAMPLE
-
-
 def test_auc_entrainement_avec_index_duplique(data) -> None:
     """Index dupliqué : l'échantillon de l'AUC d'entraînement est tiré par position, pas par étiquette.
 
@@ -278,3 +273,104 @@ def test_plis_incomplets_leve_une_erreur(data) -> None:
     incomplete = [(first_train, first_valid[2:]), *folds[1:]]
     with pytest.raises(ValueError, match="out-of-fold"):
         cross_validate_oof(pipeline(), X, y, incomplete)
+
+
+# --- Résumé d'une validation croisée et comparaison appariée ------------------------------
+# 8 demandes, 2 plis de 4 : pli A = positions 0 à 3, pli B = positions 4 à 7
+Y_PAIRED = np.array([1, 0, 0, 0, 1, 0, 0, 0])
+FOLD_A, FOLD_B = np.arange(0, 4), np.arange(4, 8)
+
+
+def _cv_result(oof: list[float], fold_auc: list[float]) -> CVResult:
+    """Résultat de validation croisée construit à la main sur les deux plis A et B."""
+    return CVResult(
+        oof=np.asarray(oof, dtype=np.float64),
+        fold_auc=fold_auc,
+        fold_train_auc=[0.9, 0.9],
+        valid_indices=[FOLD_A, FOLD_B],
+        fit_seconds=1.5,
+    )
+
+
+def test_couts_par_pli_au_seuil_optimal_global() -> None:
+    """Chaque pli est évalué au seuil qui minimise le coût OOF de l'ensemble."""
+    # Seuil optimal : 0,305, premier seuil qui refuse les deux défauts (0,6 et 0,7) avec un seul
+    # bon client refusé (0,65, inséparable) : coût 1 sur le pli A, 0 sur le pli B
+    result = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.8, 0.9])
+    expected = [
+        business_cost(Y_PAIRED[FOLD_A], np.array([1, 1, 0, 0]))["cost_mean"],
+        business_cost(Y_PAIRED[FOLD_B], np.array([1, 0, 0, 0]))["cost_mean"],
+    ]
+    np.testing.assert_allclose(result.fold_costs(Y_PAIRED), expected)
+
+
+def test_resume_de_la_validation_croisee() -> None:
+    """Métriques OOF au seuil optimal, dispersion de l'AUC et du coût entre plis, durée."""
+    result = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.8, 0.9])
+    summary = result.summary(Y_PAIRED)
+    fold_costs = result.fold_costs(Y_PAIRED)
+    assert summary["cv_auc_mean"] == pytest.approx(0.85)
+    assert summary["cv_auc_std"] == pytest.approx(np.std([0.8, 0.9], ddof=1))
+    assert summary["cv_cost_std"] == pytest.approx(np.std(fold_costs, ddof=1))
+    assert summary["cv_cost_se"] == pytest.approx(np.std(fold_costs, ddof=1) / np.sqrt(2))
+    assert summary["train_auc_mean"] == pytest.approx(0.9)
+    assert summary["fit_seconds"] == 1.5
+    assert summary["cost_mean"] == pytest.approx(np.mean(fold_costs))
+    assert "best_iteration_mean" not in summary  # aucun modèle LightGBM
+
+
+def test_resume_avec_nombre_d_arbres_lightgbm() -> None:
+    """Le nombre moyen d'arbres retenus par l'arrêt anticipé figure dans le résumé."""
+    result = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.8, 0.9])
+    result.best_iterations = [100, 300]
+    assert result.summary(Y_PAIRED)["best_iteration_mean"] == 200.0
+
+
+def test_comparaison_appariee_pli_par_pli() -> None:
+    """Écarts variante moins référence calculés pli par pli, moyenne et erreur-type."""
+    reference = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.80, 0.90])
+    variant = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.78, 0.86])
+    comparison = PairedComparison.between(reference, variant, Y_PAIRED)
+    np.testing.assert_allclose(comparison.delta_auc, [-0.02, -0.04])
+    assert comparison.auc_mean == pytest.approx(-0.03)
+    assert comparison.auc_se == pytest.approx(np.std([-0.02, -0.04], ddof=1) / np.sqrt(2))
+    np.testing.assert_allclose(comparison.delta_cost, [0.0, 0.0])
+
+
+def test_ecart_sous_le_bruit_retient_la_variante_simple() -> None:
+    """Perte d'AUC inférieure à une erreur-type, coût inchangé : écart dans le bruit."""
+    reference = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.80, 0.90])
+    variant = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.81, 0.88])
+    assert PairedComparison.between(reference, variant, Y_PAIRED).within_noise()
+
+
+def test_perte_reguliere_au_dela_du_bruit() -> None:
+    """Perte d'AUC sur chaque pli, plus grande que sa dispersion : écart réel."""
+    reference = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.80, 0.90])
+    variant = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.78, 0.87])
+    assert not PairedComparison.between(reference, variant, Y_PAIRED).within_noise()
+
+
+def test_hausse_de_cout_au_dela_du_bruit() -> None:
+    """Même AUC déclarée, mais la variante sépare moins bien les défauts : coût en hausse par pli."""
+    reference = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.80, 0.90])
+    # Défauts noyés parmi les bons clients : les refuser oblige à refuser 2 bons clients par pli
+    variant = _cv_result([0.2, 0.55, 0.1, 0.3, 0.2, 0.1, 0.25, 0.3], [0.80, 0.90])
+    comparison = PairedComparison.between(reference, variant, Y_PAIRED)
+    assert comparison.cost_mean > comparison.cost_se
+    assert not comparison.within_noise()
+
+
+def test_comparaison_refuse_des_plis_differents() -> None:
+    """Deux validations croisées sur des plis différents ne se comparent pas pli par pli."""
+    reference = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.80, 0.90])
+    other = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.80, 0.90])
+    other.valid_indices = [FOLD_B, FOLD_A]
+    with pytest.raises(ValueError, match="mêmes plis"):
+        PairedComparison.between(reference, other, Y_PAIRED)
+
+
+def test_erreur_type_demande_deux_plis() -> None:
+    """Un seul pli ne permet aucune mesure de dispersion."""
+    with pytest.raises(ValueError, match="deux plis"):
+        train._standard_error([0.5])

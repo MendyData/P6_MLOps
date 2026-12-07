@@ -7,7 +7,6 @@ Règle de décision : prédire 1 (refus) si P(TARGET = 1) >= seuil.
 """
 
 import re
-import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -35,19 +34,13 @@ from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.config import COST_FN, COST_FP, RANDOM_STATE
-from src.fingerprint import CodeFingerprint
-
-# Empreinte du code de ce module, calculée une fois à son chargement (clé du cache de
-# validation croisée) : elle décrit le code exécuté, même si le fichier est modifié ensuite
-CODE_FINGERPRINT = CodeFingerprint.of_module(sys.modules[__name__])
 
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)
 # Lecture seule : valeur par défaut partagée par tous les appels de cost_curve
 THRESHOLDS.setflags(write=False)
 
-# Taille de l'échantillon du pli d'entraînement pour l'AUC d'entraînement (coût de calcul),
-# partagée avec le cache de validation croisée (src/modeling/cv_cache.py)
+# Taille de l'échantillon du pli d'entraînement pour l'AUC d'entraînement (coût de calcul)
 DEFAULT_TRAIN_AUC_SAMPLE = 50_000
 
 # Colonnes interdites comme variables : la cible (fuite directe) et l'identifiant client
@@ -179,6 +172,9 @@ def evaluate(
     - classement : roc_auc, pr_auc (average precision) ;
     - qualité des probabilités : brier, log_loss ;
     - décision au seuil : accuracy, precision, recall, f1, matrice de confusion ;
+    - lecture métier de la décision : refusal_rate (part des demandes refusées) et
+      accepted_default_rate (taux de difficultés parmi les demandes acceptées, NaN si aucune
+      demande n'est acceptée) ;
     - coût métier total et moyen.
 
     Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
@@ -198,9 +194,23 @@ def evaluate(
         "recall": float(recall_score(labels, y_pred, zero_division=0)),
         "f1": float(f1_score(labels, y_pred, zero_division=0)),
         "threshold": float(threshold),
+        "refusal_rate": float(np.mean(y_pred)),
+        "accepted_default_rate": _accepted_default_rate(labels, y_pred),
     }
     metrics.update(business_cost(labels, y_pred, cost_fn, cost_fp))
     return metrics
+
+
+def _accepted_default_rate(labels: npt.NDArray[np.generic], y_pred: npt.NDArray[np.int_]) -> float:
+    """Taux de difficultés de paiement parmi les demandes acceptées (prédites 0).
+
+    C'est le risque que porte réellement le portefeuille accordé. NaN si toutes les demandes
+    sont refusées : le taux n'est alors pas défini (et non nul).
+    """
+    accepted = y_pred == 0
+    if not accepted.any():
+        return float("nan")
+    return float(np.mean(labels[accepted]))
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +347,14 @@ def make_folds(y: pd.Series, n_splits: int = 5) -> list[tuple[npt.NDArray[np.int
     return list(skf.split(np.zeros(len(y)), y))
 
 
+def _standard_error(values: npt.ArrayLike) -> float:
+    """Erreur-type de la moyenne : écart-type corrigé (ddof = 1) divisé par racine de n."""
+    sample = np.asarray(values, dtype=np.float64)
+    if len(sample) < 2:
+        raise ValueError("Une erreur-type demande au moins deux plis")
+    return float(np.std(sample, ddof=1) / np.sqrt(len(sample)))
+
+
 @dataclass
 class CVResult:
     """Résultats d'une validation croisée."""
@@ -346,17 +364,41 @@ class CVResult:
     # AUC sur le pli d'entraînement, pour mesurer le sur-apprentissage
     fold_train_auc: list[float] = field(default_factory=list)
     best_iterations: list[int] = field(default_factory=list)  # nombre d'arbres retenu (LightGBM)
+    # Positions des demandes de chaque pli de validation : comparaisons appariées pli par pli
+    valid_indices: list[npt.NDArray[np.int_]] = field(default_factory=list)
     fit_seconds: float = 0.0
-    from_cache: bool = False  # vrai si le résultat est relu dans le cache (src/modeling/cv_cache.py)
+
+    def fold_costs(self, y: Vector) -> npt.NDArray[np.float64]:
+        """Coût moyen de chaque pli de validation, au seuil qui minimise le coût OOF global.
+
+        Le seuil est celui que ce modèle appliquerait : chaque variante est jugée à son optimum.
+        Limite : le pli évalué participe au choix de ce seuil commun, dont l'incertitude touche
+        tous les plis de la même façon ; la dispersion entre plis ne la voit pas et sous-estime
+        donc un peu l'incertitude du coût. Elle suffit pour comparer des variantes entre elles.
+        """
+        labels = np.asarray(y)
+        threshold, _ = best_threshold(labels, self.oof)
+        costs = [
+            business_cost(labels[idx], (self.oof[idx] >= threshold).astype(int))["cost_mean"]
+            for idx in self.valid_indices
+        ]
+        return np.asarray(costs, dtype=np.float64)
 
     def summary(self, y: Vector) -> dict[str, float | int]:
-        """AUC moyenne et écart-type par pli, seuil optimal et métriques OOF à ce seuil."""
+        """AUC moyenne et écart-type par pli, seuil optimal et métriques OOF à ce seuil.
+
+        Les écarts-types entre plis sont corrigés (ddof = 1), comme l'erreur-type ; cv_cost_se,
+        erreur-type du coût moyen entre plis, mesure le bruit de l'estimation OOF.
+        """
         threshold, _ = best_threshold(y, self.oof)
         metrics = evaluate(y, self.oof, threshold)
+        fold_costs = self.fold_costs(y)
         metrics.update(
             {
                 "cv_auc_mean": float(np.mean(self.fold_auc)),
-                "cv_auc_std": float(np.std(self.fold_auc)),
+                "cv_auc_std": float(np.std(self.fold_auc, ddof=1)),
+                "cv_cost_std": float(np.std(fold_costs, ddof=1)),
+                "cv_cost_se": _standard_error(fold_costs),
                 "train_auc_mean": float(np.mean(self.fold_train_auc)),
                 "fit_seconds": self.fit_seconds,
             }
@@ -389,6 +431,7 @@ def cross_validate_oof(
         fitted = fit_pipeline(clone(pipeline), X_tr, y_tr)
 
         result.oof[valid_idx] = fitted.predict_proba(X.iloc[valid_idx])[:, 1]
+        result.valid_indices.append(np.asarray(valid_idx))
         result.fold_auc.append(float(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx])))
 
         # Échantillon tiré par position (et non par étiquette d'index, ambiguë si l'index est
@@ -411,3 +454,64 @@ def cross_validate_oof(
         )
     result.fit_seconds = time.perf_counter() - start
     return result
+
+
+@dataclass(frozen=True, eq=False)  # champs tableaux : égalité générée ambiguë, donc désactivée
+class PairedComparison:
+    """Écarts pli par pli entre une variante et une référence validées sur les mêmes plis.
+
+    Les deux modèles voient exactement les mêmes demandes à chaque pli : l'écart par pli élimine
+    la difficulté propre à chaque pli, et la dispersion de ces écarts mesure le bruit.
+
+    Règle de décision (« règle de l'erreur-type », Hastie, Tibshirani et Friedman, The Elements
+    of Statistical Learning, section 7.10) : un écart moyen inférieur à une erreur-type n'est
+    pas distingué du hasard, et l'on retient alors la variante la plus simple.
+
+    C'est une heuristique de parcimonie, pas un test statistique : avec 5 plis dont les jeux
+    d'entraînement se recouvrent, l'erreur-type est imprécise et plutôt sous-estimée, et
+    plusieurs variantes testées contre la même référence multiplient les chances d'un écart
+    favorable par hasard.
+    """
+
+    delta_auc: npt.NDArray[np.float64]  # AUC de la variante moins AUC de la référence, par pli
+    delta_cost: npt.NDArray[np.float64]  # coût moyen de la variante moins celui de la référence
+
+    @classmethod
+    def between(cls, reference: CVResult, variant: CVResult, y: Vector) -> "PairedComparison":
+        """Écarts de la variante par rapport à la référence ; refuse des plis différents."""
+        same_folds = len(reference.valid_indices) == len(variant.valid_indices) and all(
+            np.array_equal(ref, var)
+            for ref, var in zip(reference.valid_indices, variant.valid_indices, strict=True)
+        )
+        if not same_folds or not reference.valid_indices:
+            raise ValueError(
+                "Comparaison appariée impossible : les validations croisées n'ont pas les mêmes plis"
+            )
+        return cls(
+            delta_auc=np.asarray(variant.fold_auc) - np.asarray(reference.fold_auc),
+            delta_cost=variant.fold_costs(y) - reference.fold_costs(y),
+        )
+
+    @property
+    def auc_mean(self) -> float:
+        """Écart moyen d'AUC (négatif : la variante classe moins bien)."""
+        return float(np.mean(self.delta_auc))
+
+    @property
+    def auc_se(self) -> float:
+        """Erreur-type de l'écart d'AUC."""
+        return _standard_error(self.delta_auc)
+
+    @property
+    def cost_mean(self) -> float:
+        """Écart moyen de coût (positif : la variante coûte plus cher)."""
+        return float(np.mean(self.delta_cost))
+
+    @property
+    def cost_se(self) -> float:
+        """Erreur-type de l'écart de coût."""
+        return _standard_error(self.delta_cost)
+
+    def within_noise(self) -> bool:
+        """Vrai si la variante ne dégrade ni l'AUC ni le coût de plus d'une erreur-type."""
+        return self.auc_mean >= -self.auc_se and self.cost_mean <= self.cost_se

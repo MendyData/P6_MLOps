@@ -95,7 +95,7 @@ jobs:
         run: |
           shopt -s globstar nullglob
           uv sync --locked
-          uv run python -m src.notebook_privacy --check verification/notebooks/*.ipynb verification/reports/**/*.ipynb
+          uv run python scripts/notebook_privacy.py --check verification/notebooks/*.ipynb verification/reports/**/*.ipynb
 
       - name: Archive conservée comme artefact du workflow
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

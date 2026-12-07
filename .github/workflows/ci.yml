@@ -1,4 +1,4 @@
-# Intégration continue : chaque modification du code passe trois contrôles bloquants.
+# Intégration continue : chaque modification du code passe quatre contrôles bloquants.
 #
 #   1. Qualité du code        : ruff (règles et formatage), mypy strict sur src/, verrou uv à jour,
 #                               requirements.txt identique à l'export du verrou.
@@ -6,6 +6,10 @@
 #                               (base PostgreSQL jetable) et SHAP sur données synthétiques,
 #                               couverture minimale de 80 %.
 #   3. Sécurité des dépendances : audit des vulnérabilités connues du verrou (pip-audit).
+#   4. Tests sous Windows       : plateforme cible du projet. Les écarts propres à Windows
+#                               (PATH, processus, encodage) n'apparaissent pas sous Linux : le
+#                               démarrage du serveur de scoring sans l'environnement dans le PATH
+#                               (tests/test_serving.py) échouait avec « WinError 2 » avant correction.
 #
 # Projet individuel, sans pull request : la CI se lance à chaque push, sur toutes les branches,
 # et les dépendances se mettent à jour à la demande (uv lock --upgrade-package).
@@ -83,10 +87,10 @@ jobs:
         run: uv sync --locked
 
       - name: Ruff (règles)
-        run: uv run ruff check src tests --output-format github
+        run: uv run ruff check src scripts tests --output-format github
 
       - name: Ruff (formatage)
-        run: uv run ruff format --check src tests
+        run: uv run ruff format --check src scripts tests
 
       - name: Typage strict (mypy)
         run: uv run mypy
@@ -132,7 +136,7 @@ jobs:
       - name: Aucune donnée individuelle dans les notebooks publiés
         run: |
           shopt -s globstar nullglob
-          uv run python -m src.notebook_privacy --check notebooks/*.ipynb reports/**/*.ipynb
+          uv run python scripts/notebook_privacy.py --check notebooks/*.ipynb reports/**/*.ipynb
 
       - name: Tests (unitaires, métier, MLflow, SHAP, intégration PostgreSQL) et couverture
         # -rs : motif de chaque test ignoré ; le test PostgreSQL ne doit pas l'être ici.
@@ -160,6 +164,29 @@ jobs:
           path: coverage.xml
           retention-days: 14
           if-no-files-found: ignore
+
+  tests-windows:
+    name: Tests sous Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Installer uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Installer les dépendances figées
+        run: uv sync --locked
+
+      # Sans service PostgreSQL (conteneurs Linux indisponibles sur les exécuteurs Windows) :
+      # le test d'intégration PostgreSQL est ignoré ici et exécuté par le job « Tests et couverture ».
+      # La couverture est mesurée une seule fois, par ce même job Linux.
+      - name: Tests (unitaires, métier, MLflow, serving, SHAP)
+        run: uv run pytest -q -rs
 
   security:
     name: Sécurité des dépendances

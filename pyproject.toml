@@ -53,9 +53,13 @@ select = ["E", "W", "F", "I", "UP", "B", "SIM", "PLW", "RUF"]
 # RUF001-003 : les caractères typographiques français (apostrophe, espaces) sont voulus
 ignore = ["RUF001", "RUF002", "RUF003"]
 
+[tool.ruff.lint.isort]
+# notebook_privacy : outil du projet rangé dans scripts/ (pythonpath de pytest)
+known-first-party = ["src", "notebook_privacy"]
+
 [tool.mypy]
 python_version = "3.11"
-files = ["src"]
+files = ["src", "scripts"]
 strict = true
 warn_unreachable = true
 # Fonctions de bibliothèques non annotées (pas de stubs publiés) appelables depuis du code typé
@@ -73,11 +77,13 @@ disallow_subclassing_any = false
 # --- Tests ---------------------------------------------------------------------
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# scripts/ : outils hors du paquet src (contrôle de confidentialité des notebooks)
+pythonpath = ["scripts"]
 markers = ["integration: démarre un serveur ou une base (plus lent)"]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.coverage.run]
-source = ["src"]
+source = ["src", "scripts"]
 branch = true
 
 [tool.coverage.report]

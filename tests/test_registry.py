@@ -4,7 +4,6 @@ Les tests utilisent un magasin MLflow SQLite temporaire : la base du projet n'es
 Exécution depuis la racine du projet : uv run pytest tests/test_registry.py
 """
 
-import math
 import re
 from pathlib import Path
 
@@ -12,13 +11,12 @@ import mlflow
 import mlflow.pyfunc
 import pytest
 from mlflow import MlflowClient
-from mlflow.entities.model_registry import ModelVersion
+from mlflow.entities.model_registry import ModelVersion, ModelVersionTag
 
-from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
+from src.config import AUC_SUSPICION_THRESHOLD, COST_EQUIVALENCE_MARGIN, MAX_OOF_HOLDOUT_COST_GAP
 from src.modeling.registry import (
     CANDIDATE_ALIAS,
     CHAMPION_ALIAS,
-    COST_GAP_ROUNDING_TOLERANCE,
     PREVIOUS_CHAMPION_TAG,
     REFUSAL_REASON_TAG,
     VALIDATION_TAG,
@@ -82,6 +80,16 @@ VALID_TAGS = {
 }
 
 
+def _model_version(tags: dict[str, str]) -> ModelVersion:
+    """Version du registre portant les tags donnés, sans passer par un serveur MLflow."""
+    return ModelVersion(
+        name=MODEL_NAME,
+        version="2",
+        creation_timestamp=0,
+        tags=[ModelVersionTag(key, value) for key, value in tags.items()],
+    )
+
+
 # --- Garde de promotion (sans MLflow) ---------------------------------------
 
 
@@ -116,6 +124,35 @@ def test_guard_ignores_holdout_cost_when_comparing_versions():
     # Un coût holdout plus élevé que celui du champion ne bloque pas : le holdout ne sélectionne pas
     champion = metrics(version="1", cost=0.46, oof_cost=0.49)
     assert PromotionGuard().refusals(metrics(cost=0.48, oof_cost=0.485), champion=champion) == []
+
+
+def test_guard_accepts_oof_cost_regression_within_margin():
+    # Non-infériorité : un écart sous la marge d'équivalence pratique (1 %) n'est pas un refus
+    champion = metrics(version="1", oof_cost=0.4857)
+    assert PromotionGuard().refusals(metrics(oof_cost=0.4900), champion=champion) == []
+
+
+def test_guard_refuses_oof_cost_regression_beyond_margin():
+    champion = metrics(version="1", oof_cost=0.480)
+    refusals = PromotionGuard().refusals(metrics(oof_cost=0.485), champion=champion)
+    assert len(refusals) == 1
+    assert "marge d'équivalence de 1.0%" in refusals[0] and "limite 0.4848" in refusals[0]
+
+
+def test_guard_margin_comes_from_configuration():
+    assert PromotionGuard().cost_margin == COST_EQUIVALENCE_MARGIN
+
+
+def test_guard_without_margin_compares_strictly():
+    champion = metrics(version="1", oof_cost=0.4857)
+    refusals = PromotionGuard(cost_margin=0.0).refusals(metrics(oof_cost=0.4859), champion=champion)
+    assert len(refusals) == 1 and "OOF" in refusals[0]
+
+
+@pytest.mark.parametrize("margin", [-0.01, float("nan"), float("inf")])
+def test_guard_rejects_invalid_margin(margin: float) -> None:
+    with pytest.raises(ValueError, match="Marge de coût invalide"):
+        PromotionGuard(cost_margin=margin)
 
 
 def test_guard_accepts_equal_or_lower_oof_cost_than_champion():
@@ -181,25 +218,7 @@ def test_guard_refuses_holdout_worse_than_oof():
 @pytest.mark.parametrize(
     ("cost", "oof_cost"),
     [
-        pytest.param(MAX_OOF_HOLDOUT_COST_GAP, 0.0, id="egal_exact_en_flottants"),
-        pytest.param(0.53, 0.48, id="egal_0_53_moins_0_48"),
-        pytest.param(0.535, 0.485, id="egal_0_535_moins_0_485"),
-        pytest.param(0.43, 0.48, id="egal_holdout_meilleur"),
-        pytest.param(math.nextafter(MAX_OOF_HOLDOUT_COST_GAP, 1.0), 0.0, id="un_ulp_au_dessus"),
-    ],
-)
-def test_guard_accepts_gap_mathematically_equal_to_limit(cost: float, oof_cost: float) -> None:
-    # Règle : seul un écart supérieur à la limite est refusé. Un écart égal à 0,05 en valeur
-    # exacte peut valoir 0,050000000000000044 en flottants (0,53 - 0,48) : il reste accepté
-    assert PromotionGuard().refusals(metrics(cost=cost, oof_cost=oof_cost), champion=None) == []
-
-
-@pytest.mark.parametrize(
-    ("cost", "oof_cost"),
-    [
-        pytest.param(
-            MAX_OOF_HOLDOUT_COST_GAP + 10 * COST_GAP_ROUNDING_TOLERANCE, 0.0, id="au_dela_de_la_tolerance"
-        ),
+        pytest.param(MAX_OOF_HOLDOUT_COST_GAP + 1e-6, 0.0, id="juste_au_dela_de_la_limite"),
         pytest.param(0.5301, 0.48, id="ecart_0_0501"),
         pytest.param(0.4299, 0.48, id="ecart_0_0501_holdout_meilleur"),
     ],

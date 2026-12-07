@@ -25,7 +25,7 @@ import mlflow
 from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 
-from src.config import AUC_SUSPICION_THRESHOLD, MAX_OOF_HOLDOUT_COST_GAP
+from src.config import AUC_SUSPICION_THRESHOLD, COST_EQUIVALENCE_MARGIN, MAX_OOF_HOLDOUT_COST_GAP
 from src.tracking import CODE_MODIFIED_TAG, COMMITTED_CODE_STATE
 
 CANDIDATE_ALIAS = "candidate"
@@ -45,12 +45,6 @@ METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baselin
 COST_TAGS = ("cost_fn", "cost_fp")
 NUMERIC_TAGS = (*METRIC_TAGS, *COST_TAGS)
 REQUIRED_TAGS = (*NUMERIC_TAGS, "data_version")
-# Tolérance d'arrondi de l'écart de coût OOF / évaluation. Elle ne change pas la règle (seul un
-# écart supérieur à MAX_OOF_HOLDOUT_COST_GAP est refusé) : elle empêche qu'un écart égal à la
-# limite en valeur exacte soit refusé parce que sa différence flottante la dépasse
-# (0,53 - 0,48 = 0,050000000000000044). 1e-9 couvre largement ces erreurs (de l'ordre de 1e-17)
-# et reste très inférieur au pas du coût moyen (1 / nombre de demandes, de 4e-6 à 2e-5).
-COST_GAP_ROUNDING_TOLERANCE = 1e-9
 # Noms de modèles sans apostrophe ni espace : ils sont insérés dans les filtres de recherche MLflow
 MODEL_NAME_PATTERN = re.compile(r"[\w.\-]+")
 # Identifiant de run MLflow (uuid4 en hexadécimal) : lui aussi inséré dans un filtre de recherche
@@ -133,20 +127,34 @@ class PromotionGuard:
 
     La garde ne sélectionne pas de modèle : le modèle et son seuil ont été choisis sur les
     prédictions out-of-fold. Contrôles sur la version seule : AUC non suspecte, serving
-    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu (refusé
-    seulement s'il dépasse la limite, une égalité masquée par l'arrondi flottant étant
-    acceptée), code commité attesté par le tag de provenance. Face au champion en place, des
-    données ou des coûts métier différents sont un motif de refus (promotion à décider
-    manuellement) ; à données et coûts identiques, la comparaison porte sur le coût OOF : le
-    jeu d'évaluation n'oriente ainsi aucun choix entre versions et reste un contrôle.
+    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu, code commité
+    attesté par le tag de provenance. Face au champion en place, des données ou des coûts
+    métier différents sont un motif de refus (promotion à décider manuellement) ; à données et
+    coûts identiques, la comparaison porte sur le coût OOF : le jeu d'évaluation n'oriente
+    ainsi aucun choix entre versions et reste un contrôle.
 
-    Limite : le coût OOF d'une nouvelle version est celui du gagnant de sa recherche, donc
-    légèrement optimiste, et la comparaison n'a pas de marge de bruit. Elle protège contre une
-    régression nette, pas contre une différence inférieure à la variation entre plis.
+    Comparaison de non-infériorité : la candidate n'est refusée que si son coût OOF dépasse
+    celui du champion de plus de la marge d'équivalence pratique (``cost_margin``, relative au
+    coût du champion), fixée avant toute expérience. Un écart plus petit est jugé sans portée
+    métier, et refuser sur ce motif garderait en service un modèle plus ancien sans raison.
+    La marge ne dépend pas de la candidate : une version plus instable n'obtient pas une
+    tolérance plus large. Une comparaison appariée pli par pli n'est pas possible ici : les
+    versions ne conservent pas leurs coûts par pli.
+
+    Limite : la référence est le champion en place. Des promotions successives, chacune dans
+    la marge, peuvent donc dégrader le coût de proche en proche ; le tag ``previous_champion``
+    et l'historique des versions permettent de le voir, et chaque promotion reste lancée par
+    une personne depuis le notebook 04.
     """
 
     auc_suspicion_threshold: float = AUC_SUSPICION_THRESHOLD
     max_cost_gap: float = MAX_OOF_HOLDOUT_COST_GAP
+    cost_margin: float = COST_EQUIVALENCE_MARGIN
+
+    def __post_init__(self) -> None:
+        """Refuse une marge négative (comparaison plus stricte qu'une égalité) ou non finie."""
+        if not (math.isfinite(self.cost_margin) and self.cost_margin >= 0):
+            raise ValueError(f"Marge de coût invalide : {self.cost_margin} (nombre fini >= 0 attendu)")
 
     def refusals(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> list[str]:
         """Renvoie les motifs de refus ; une liste vide autorise la promotion."""
@@ -169,10 +177,12 @@ class PromotionGuard:
                 f"{champion.cost_fp:g}, coûts OOF non comparables, promotion à décider et à "
                 "faire manuellement"
             )
-        if comparable and candidate.oof_cost_mean > champion.oof_cost_mean:
+        limit = champion.oof_cost_mean * (1 + self.cost_margin)
+        if comparable and candidate.oof_cost_mean > limit:
             reasons.append(
                 f"coût moyen OOF {candidate.oof_cost_mean:.4f} supérieur à celui du "
-                f"champion (version {champion.version}) : {champion.oof_cost_mean:.4f}"
+                f"champion (version {champion.version}) : {champion.oof_cost_mean:.4f}, au-delà "
+                f"de la marge d'équivalence de {self.cost_margin:.1%} (limite {limit:.4f})"
             )
         return reasons
 
@@ -200,7 +210,7 @@ class PromotionGuard:
                 "le reproduise"
             )
         gap = abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
-        if gap > self.max_cost_gap + COST_GAP_ROUNDING_TOLERANCE:
+        if gap > self.max_cost_gap:
             reasons.append(
                 f"écart de coût OOF / évaluation {gap:.4f} > {self.max_cost_gap} : instabilité "
                 "ou fuite à expliquer avant toute promotion"

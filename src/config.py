@@ -21,14 +21,8 @@ DATA_DIR = PROJ_ROOT / "data"
 RAW_DATA_DIR = DATA_DIR / "raw"  # données brutes, jamais modifiées
 INTERIM_DATA_DIR = DATA_DIR / "interim"  # étapes intermédiaires
 PROCESSED_DATA_DIR = DATA_DIR / "processed"  # données prêtes pour la modélisation
-EXTERNAL_DATA_DIR = DATA_DIR / "external"  # données d'autres sources
 
-MODELS_DIR = PROJ_ROOT / "models"
 REPORTS_DIR = PROJ_ROOT / "reports"
-FIGURES_DIR = REPORTS_DIR / "figures"
-# Résultats des validations croisées déjà calculées (hors Git, effaçable sans risque)
-CV_CACHE_DIR = INTERIM_DATA_DIR / "cv_cache"
-SHAP_CACHE_DIR = INTERIM_DATA_DIR / "shap_cache"  # valeurs SHAP calculées (local, non versionné)
 
 # --- Données du projet ----------------------------------------------------
 COMPETITION = "home-credit-default-risk"
@@ -90,11 +84,15 @@ COST_FP = read_cost(os.environ, "COST_FP", 1.0)  # bon client refusé (marge per
 # ROC-AUC du premier du challenge Kaggle : au-delà, suspecter une fuite ou un surapprentissage
 AUC_SUSPICION_THRESHOLD = 0.82
 # Écart toléré entre coût moyen OOF et coût moyen du jeu d'évaluation (environ 10 % du coût
-# observé, 0,48) : au-delà, instabilité ou fuite à expliquer avant toute promotion. Seuil
-# absolu : un écart égal à la limite est accepté, y compris quand l'arrondi flottant le fait
-# paraître supérieur (tolérance COST_GAP_ROUNDING_TOLERANCE de src/modeling/registry.py).
-# Hypothèse à calibrer sur la dispersion du coût entre les plis de validation croisée.
+# observé, 0,48) : au-delà, instabilité ou fuite à expliquer avant toute promotion.
+# Hypothèse à confronter à la dispersion du coût entre plis (métrique cv_cost_std de chaque run).
 MAX_OOF_HOLDOUT_COST_GAP = 0.05
+# Marge d'équivalence pratique, fixée avant toute expérience : deux coûts moyens à moins de 1 %
+# l'un de l'autre (environ 0,005 par demande) sont jugés équivalents. Elle sert aux choix entre
+# solutions de rechange où un second critère a une valeur propre (algorithme plus rapide à
+# optimiser, probabilités mieux calibrées) et à la garde de promotion du registre. Ordre de
+# grandeur : l'optimisation des hyperparamètres gagne environ 2 % de coût.
+COST_EQUIVALENCE_MARGIN = 0.01
 
 # --- MLflow ---------------------------------------------------------------
 # Les notebooks parlent au serveur de suivi MLflow en HTTP (scripts/start_mlflow_server.ps1).
@@ -116,6 +114,9 @@ def resolve_tracking_uri(environ: Mapping[str, str]) -> str:
 
 
 MLFLOW_TRACKING_URI = resolve_tracking_uri(os.environ)
+# MLflow imprime un lien vers l'UI à la fin de chaque run : bruit répété dans les sorties des
+# notebooks, les runs se retrouvent dans l'UI. Une valeur déjà définie est respectée.
+os.environ.setdefault("MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT", "true")
 MLFLOW_EXPERIMENT = "home-credit-scoring"
 REGISTERED_MODEL_NAME = "home-credit-scoring"
 

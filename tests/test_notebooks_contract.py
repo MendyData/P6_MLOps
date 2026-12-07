@@ -17,13 +17,13 @@ Règles du notebook 03 (modélisation) :
   prédictions out-of-fold (attribut ``.oof``) ;
 - R3 : ``best_threshold`` n'est jamais appelé sur le jeu d'évaluation (règle commune aux
   deux notebooks) ;
-- R4 : aucun entraînement (``fit``, ``fit_pipeline``, ``cross_validate``...) ne suit le
+- R4 : aucun entraînement (``fit``, ``fit_pipeline``, ``cross_validate_oof``...) ne suit le
   premier accès au jeu d'évaluation ni ne l'utilise.
 
 Règles du notebook 04 (registre et serving) :
 - R3 (commune) ;
 - R5 : aucun entraînement ni choix de seuil (``best_threshold``, ``fit``, ``fit_pipeline``,
-  ``cross_validate``...), ni import de ces fonctions ;
+  ``cross_validate_oof``...), ni import de ces fonctions ;
 - R6 : ``THRESHOLD`` est lu depuis le run final ou la version enregistrée
   (``final_run["params.threshold"]`` ou ``tags["threshold"]``), jamais recalculé ;
 - R7 : la promotion passe par ``ModelRegistryManager.promote`` ; aucun appel direct à
@@ -57,7 +57,9 @@ EVALUATION_ATTRIBUTE = "evaluation"
 THRESHOLD_SEARCH = "best_threshold"
 OOF_ATTRIBUTE = "oof"
 # Appels qui ajustent un modèle ou une transformation
-TRAINING_CALLS = frozenset({"fit", "fit_pipeline", "cross_validate", "fit_transform", "partial_fit"})
+TRAINING_CALLS = frozenset(
+    {"fit", "fit_pipeline", "cross_validate", "cross_validate_oof", "fit_transform", "partial_fit"}
+)
 # Appels interdits dans le notebook 04 : entraînement et choix du seuil
 FORBIDDEN_IN_04 = TRAINING_CALLS | {THRESHOLD_SEARCH}
 # Clés sous lesquelles le notebook 03 enregistre le seuil (paramètre du run, tag de version)
@@ -557,11 +559,11 @@ def test_violation_du_notebook_03_detectee(rule: Rule, sources: tuple[str, ...],
     [
         "pipeline.fit(X, y)",
         "model = fit_pipeline(pipeline, X, y)",
-        "result = CV_CACHE.cross_validate(pipeline, X, y, folds)",
+        "result = cross_validate_oof(pipeline, X, y, folds)",
         "t, c = best_threshold(y, proba)",
         "from src.modeling.train import best_threshold",
     ],
-    ids=["fit", "fit_pipeline", "cross_validate", "best_threshold", "import_best_threshold"],
+    ids=["fit", "fit_pipeline", "cross_validate_oof", "best_threshold", "import_best_threshold"],
 )
 def test_ajustement_ou_choix_de_seuil_dans_le_04_detecte(forbidden: str) -> None:
     """R5 : tout ajustement ou choix de seuil dans le notebook 04 est signalé."""

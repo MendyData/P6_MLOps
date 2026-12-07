@@ -6,64 +6,24 @@ Méthode : TreeExplainer exact sur le classifieur à arbres, appliqué aux varia
 prétraitement (celles que le modèle reçoit réellement). Les valeurs SHAP sont exprimées en
 log-odds : valeur de base + somme des contributions = score brut du modèle, dont la
 fonction logistique redonne la probabilité. Ce contrôle d'additivité est vérifié pour chaque
-explication locale, et sur les premières demandes de chaque explication globale (y compris
-relue du cache), afin que l'explication montrée corresponde exactement aux scores du modèle.
+explication locale, et sur les premières demandes de chaque explication globale, afin que
+l'explication montrée corresponde exactement aux scores du modèle.
 Un écart lève ExplanationInconsistentError (et non une AssertionError, désactivée par python -O).
-
-Cache : les valeurs SHAP globales (le calcul coûteux) sont enregistrées sous forme numérique
-dans SHAP_CACHE_DIR, avec une clé qui couvre le pipeline ajusté, les données expliquées, la
-configuration, le code de ce module et les versions de SHAP, LightGBM, scikit-learn et numpy.
-Toute modification de l'un de ces éléments produit une nouvelle clé. Aucun objet SHAP n'est
-sérialisé : seulement des tableaux et des noms de variables. Un index non numérique (par exemple
-des identifiants de demandes sous forme de chaînes) est enregistré en chaînes de longueur fixe
-(np.str_) : un tableau d'objets Python exigerait pickle et ne pourrait pas être relu avec
-allow_pickle=False. L'écriture passe par AtomicFile (src/cache_io.py) : atomique, et tolérante
-aux erreurs système, pour ne jamais perdre un résultat calculé faute de pouvoir l'enregistrer.
 """
 
-import hashlib
-import logging
-import sys
-import zipfile
-import zlib
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
 
-import joblib
 import lightgbm
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import shap
-import sklearn
 from sklearn.pipeline import Pipeline
-
-from src.cache_io import AtomicFile
-from src.config import SHAP_CACHE_DIR
-from src.fingerprint import CodeFingerprint
-
-logger = logging.getLogger(__name__)
-
-# Empreinte du code de ce module, calculée une fois à son chargement (clé du cache SHAP) :
-# elle décrit le code exécuté, même si le fichier est modifié ensuite
-CODE_FINGERPRINT = CodeFingerprint.of_module(sys.modules[__name__])
 
 # Tolérance du contrôle d'additivité (log-odds) : erreurs d'arrondi du calcul en flottants
 ADDITIVITY_TOLERANCE = 1e-6
 # Nombre de demandes d'une explication globale soumises au contrôle d'additivité
 ADDITIVITY_CHECK_ROWS = 20
-# Erreurs d'un fichier de cache tronqué, corrompu ou écrit par d'autres versions. Un .npz est une
-# archive zip : une archive tronquée lève zipfile.BadZipFile, un flux compressé abîmé zlib.error.
-UNREADABLE_CACHE_ERRORS = (
-    OSError,
-    EOFError,
-    ValueError,
-    KeyError,
-    TypeError,
-    zipfile.BadZipFile,
-    zlib.error,
-)
 
 
 class ExplanationInconsistentError(RuntimeError):
@@ -84,7 +44,6 @@ class GlobalExplanation:
     values: npt.NDArray[np.float64]  # une ligne par demande, une colonne par variable encodée
     base_value: float  # score brut moyen du modèle (log-odds), commun à toutes les demandes
     data: pd.DataFrame  # variables encodées des demandes expliquées
-    from_cache: bool = False  # vrai si les valeurs sont relues dans le cache
 
     @property
     def importance(self) -> pd.Series:
@@ -141,12 +100,11 @@ class ShapExplainer:
     explications d'une même exécution.
     """
 
-    def __init__(self, pipeline: Pipeline, cache_dir: Path | None = SHAP_CACHE_DIR) -> None:
-        """Mémorise le pipeline ajusté ; `cache_dir=None` désactive le cache disque."""
+    def __init__(self, pipeline: Pipeline) -> None:
+        """Mémorise le pipeline ajusté (prétraitement puis classifieur à arbres)."""
         self._pipeline = pipeline
         self._preprocessor = pipeline[:-1]
         self._model = pipeline[-1]
-        self._cache_dir = cache_dir
         self._explainer: shap.TreeExplainer | None = None
 
     @property
@@ -199,23 +157,15 @@ class ShapExplainer:
             )
 
     def global_explanation(self, X: pd.DataFrame) -> GlobalExplanation:
-        """Valeurs SHAP des demandes de X (variables d'entrée), relues dans le cache si possible.
+        """Valeurs SHAP des demandes de X (variables d'entrée).
 
-        L'additivité est contrôlée sur les ADDITIVITY_CHECK_ROWS premières demandes, que les
-        valeurs viennent d'être calculées ou soient relues du cache.
+        L'additivité est contrôlée sur les ADDITIVITY_CHECK_ROWS premières demandes.
         """
-        path = self._cache_path(X)
-        cached = self._read(path) if path is not None else None
-        if cached is not None:
-            result = cached
-        else:
-            encoded = self.encode(X)
-            values, base = self._shap_values(encoded)
-            result = GlobalExplanation(values=values, base_value=float(base[0]), data=encoded)
+        encoded = self.encode(X)
+        values, base = self._shap_values(encoded)
+        result = GlobalExplanation(values=values, base_value=float(base[0]), data=encoded)
         checked = slice(0, ADDITIVITY_CHECK_ROWS)
         self._check_additivity(result.data.iloc[checked], result.values[checked], result.base_value)
-        if cached is None and path is not None:
-            self._write(path, result)
         return result
 
     def local_explanation(self, row: pd.DataFrame, threshold: float) -> LocalExplanation:
@@ -234,61 +184,3 @@ class ShapExplainer:
             {"valeur": encoded.iloc[0].to_numpy(), "contribution_shap": values[0]}, index=encoded.columns
         )
         return LocalExplanation(probability, float(threshold), float(base[0]), contributions)
-
-    # --- Cache des valeurs globales -------------------------------------------------
-    def cache_key(self, X: pd.DataFrame) -> str:
-        """Empreinte de tout ce qui détermine les valeurs SHAP de X."""
-        parts = [
-            joblib.hash(self._pipeline),
-            joblib.hash(X),
-            repr({"explainer": "TreeExplainer", "output": "log-odds classe 1"}),
-            CODE_FINGERPRINT,
-            repr((shap.__version__, lightgbm.__version__, sklearn.__version__, np.__version__)),
-        ]
-        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:32]
-
-    def _cache_path(self, X: pd.DataFrame) -> Path | None:
-        """Fichier de cache des valeurs de X, ou None si le cache est désactivé."""
-        return None if self._cache_dir is None else self._cache_dir / f"shap_{self.cache_key(X)}.npz"
-
-    @staticmethod
-    def _read(path: Path) -> GlobalExplanation | None:
-        """Valeurs enregistrées, ou None si elles sont absentes ou illisibles (recalcul)."""
-        if not path.exists():
-            return None
-        try:
-            # allow_pickle=False : seuls des tableaux numériques et des chaînes sont relus
-            with np.load(path, allow_pickle=False) as stored:
-                data = pd.DataFrame(stored["data"], columns=stored["columns"].tolist(), index=stored["index"])
-                return GlobalExplanation(
-                    values=stored["values"],
-                    base_value=float(stored["base_value"]),
-                    data=data,
-                    from_cache=True,
-                )
-        except UNREADABLE_CACHE_ERRORS as error:
-            logger.warning("Cache SHAP illisible, recalcul : %s (%s)", path.name, error)
-            return None
-
-    @staticmethod
-    def _storable_index(index: pd.Index) -> npt.NDArray[Any]:
-        """Index enregistrable sans pickle : numérique tel quel, sinon chaînes de type np.str_."""
-        if pd.api.types.is_numeric_dtype(index.dtype) and not pd.api.types.is_bool_dtype(index.dtype):
-            return index.to_numpy()
-        return np.asarray(index.astype(str), dtype=np.str_)
-
-    @staticmethod
-    def _write(path: Path, result: GlobalExplanation) -> bool:
-        """Écriture atomique et tolérante ; renvoie False si le fichier n'a pas pu être écrit.
-
-        Une erreur système (verrou, droits, disque plein) est journalisée par AtomicFile : le
-        résultat calculé reste renvoyé à l'appelant, seul l'enregistrement est perdu.
-        """
-        arrays: dict[str, Any] = {
-            "values": result.values,
-            "base_value": np.asarray(result.base_value),
-            "data": result.data.to_numpy(dtype=np.float64),
-            "columns": np.asarray(result.data.columns, dtype=str),
-            "index": ShapExplainer._storable_index(result.data.index),
-        }
-        return AtomicFile(path).write_tolerant(lambda stream: np.savez(stream, **arrays))
