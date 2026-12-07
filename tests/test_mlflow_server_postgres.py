@@ -10,6 +10,7 @@ import os
 import subprocess
 import time
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 
 import mlflow
@@ -23,9 +24,12 @@ TEST_URI_VARIABLE = "P6_TEST_POSTGRES_URI"
 TEST_TRACKING_URI = "http://127.0.0.1:5055"  # port distinct du serveur du projet
 STARTUP_TIMEOUT_SECONDS = 120
 
-pytestmark = pytest.mark.skipif(
-    not os.getenv(TEST_URI_VARIABLE), reason=f"{TEST_URI_VARIABLE} non définie : pas de base jetable"
-)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not os.getenv(TEST_URI_VARIABLE), reason=f"{TEST_URI_VARIABLE} non définie : pas de base jetable"
+    ),
+]
 
 
 def wait_for_health(url: str, process: subprocess.Popen, timeout: float) -> None:
@@ -39,22 +43,26 @@ def wait_for_health(url: str, process: subprocess.Popen, timeout: float) -> None
                 if response.status == 200:
                     return
         except OSError:
-            time.sleep(1)
+            pass  # serveur pas encore à l'écoute : nouvel essai après la pause
+        time.sleep(1)
     raise TimeoutError(f"Le serveur MLflow ne répond pas sur {url} après {timeout} s")
 
 
 @pytest.fixture(scope="module")
-def server() -> str:
-    """Schéma initialisé, puis serveur MLflow démarré sur la base jetable."""
+def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
+    """Schéma initialisé, puis serveur MLflow démarré sur la base jetable.
+
+    Le serveur tourne dans un dossier temporaire : sa destination d'artefacts, relative
+    (./mlartifacts), n'atteint jamais le dossier mlartifacts/ du projet.
+    """
     uri = BackendStoreUri.from_environ({"MLFLOW_BACKEND_STORE_URI": os.environ[TEST_URI_VARIABLE]})
     SchemaInitializer(uri).initialize()
     launcher = ServerLauncher(uri, tracking_uri=TEST_TRACKING_URI)
-    process = subprocess.Popen(
-        launcher.command(), env=launcher.environment(os.environ), cwd=MLFLOW_ARTIFACTS_DIR.parent
-    )
+    workdir = tmp_path_factory.mktemp("serveur_mlflow")
+    process = subprocess.Popen(launcher.command(), env=launcher.environment(os.environ), cwd=workdir)
     try:
         wait_for_health(TEST_TRACKING_URI, process, STARTUP_TIMEOUT_SECONDS)
-        yield TEST_TRACKING_URI
+        yield TEST_TRACKING_URI, workdir / MLFLOW_ARTIFACTS_DIR.name
     finally:
         process.terminate()
         process.wait(timeout=30)
@@ -69,9 +77,10 @@ def test_schema_idempotent() -> None:
     assert not second.created
 
 
-def test_run_et_artefact_via_le_serveur(server: str, tmp_path: Path) -> None:
-    """Un run est relu depuis PostgreSQL et son artefact arrive dans mlartifacts/."""
-    mlflow.set_tracking_uri(server)
+def test_run_et_artefact_via_le_serveur(server: tuple[str, Path], tmp_path: Path) -> None:
+    """Un run est relu depuis PostgreSQL et son artefact arrive dans le dossier du serveur."""
+    tracking_uri, artifacts_dir = server
+    mlflow.set_tracking_uri(tracking_uri)
     try:
         experiment_id = mlflow.create_experiment(f"integration-{time.time_ns()}")
         assert MlflowClient().get_experiment(experiment_id).artifact_location.startswith("mlflow-artifacts:/")
@@ -82,6 +91,6 @@ def test_run_et_artefact_via_le_serveur(server: str, tmp_path: Path) -> None:
             mlflow.log_artifact(str(note))
         stored = MlflowClient().get_run(run.info.run_id)
         assert stored.data.params == {"backend": "postgresql"}
-        assert list(MLFLOW_ARTIFACTS_DIR.rglob(f"{run.info.run_id}/artifacts/note.txt"))
+        assert list(artifacts_dir.rglob(f"{run.info.run_id}/artifacts/note.txt"))
     finally:
         mlflow.set_tracking_uri(None)

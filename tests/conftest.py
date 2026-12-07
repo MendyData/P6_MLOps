@@ -7,7 +7,14 @@ Le dossier `raw_dir` imite data/raw/home-credit-default-risk avec quelques deman
   demandes (ses lignes ne doivent créer aucune demande).
 """
 
+import os
 from pathlib import Path
+
+# Coûts métier figés avant tout import de src.config : un fichier .env local (COST_FN=5 pour une
+# étude de sensibilité, par exemple) ne doit pas changer les résultats attendus des tests, comme
+# en intégration continue, où .env n'existe pas. Ce sont les valeurs par défaut du projet.
+os.environ["COST_FN"] = "10"
+os.environ["COST_FP"] = "1"
 
 import numpy as np
 import pandas as pd

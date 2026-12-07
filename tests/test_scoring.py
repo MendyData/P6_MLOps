@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from lightgbm import LGBMClassifier
 from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 from src.modeling.predict import CreditScoringModel
@@ -117,6 +118,23 @@ def test_model_applies_threshold(scoring_model):
     output = model.predict(None, X)
     assert list(output.columns) == ["probability", "prediction", "threshold"]
     assert (output["prediction"] == (output["probability"] >= 0.5).astype(int)).all()
+    assert (output["threshold"] == 0.5).all()
+
+
+def test_model_threshold_separates_refusals_from_approvals():
+    """Probabilités croissantes : sous le seuil, crédit accordé (0) ; au-dessus, refusé (1)."""
+    X = pd.DataFrame({"AMT_CREDIT": [1.0, 2.0, 3.0, 4.0], "NAME_CONTRACT_TYPE": ["Cash"] * 4})
+    y = pd.Series([0, 0, 1, 1])
+    pipeline = Pipeline(
+        [("pre", make_preprocessor(scale=True, min_frequency=1)), ("model", LogisticRegression())]
+    ).fit(X, y)
+    proba = pipeline.predict_proba(X)[:, 1]
+    assert np.all(np.diff(proba) > 0)
+    threshold = float((proba[0] + proba[1]) / 2)  # entre les deux premières demandes
+    output = CreditScoringModel(pipeline, threshold=threshold, feature_dtypes=X.dtypes).predict(None, X)
+    np.testing.assert_allclose(output["probability"], proba)
+    assert output["prediction"].tolist() == [0, 1, 1, 1]
+    assert (output["threshold"] == threshold).all()
 
 
 def test_model_reorders_columns_and_rejects_missing(scoring_model):

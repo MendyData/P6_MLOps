@@ -92,6 +92,55 @@ def test_arret_sans_demarrage_sans_effet(tmp_path: Path) -> None:
     _server(tmp_path).stop()
 
 
+def test_corps_de_requete_conserve_les_flottants_a_l_identique() -> None:
+    """Chaque flottant arrive bit pour bit, là où DataFrame.to_json l'arrondirait.
+
+    Un arrondi suffit à faire passer une valeur de l'autre côté d'un seuil de coupure d'un
+    arbre : le score servi diffère alors de celui du notebook (cas observé sur 1 demande sur
+    2 000 avec la précision par défaut de pandas, 10 chiffres significatifs).
+    """
+    df = pd.DataFrame({"ratio": [0.1 + 0.2, 1 / 3, np.nextafter(0.5, 1.0), 0.534592123456789]})
+    data = json.loads(ScoringServer.request_body(df))["dataframe_split"]["data"]
+    assert np.array_equal(np.array([row[0] for row in data]), df["ratio"].to_numpy())
+    # Témoin : la sérialisation de pandas perd cette précision
+    via_pandas = np.array(json.loads(df.to_json(orient="split", index=False))["data"]).ravel()
+    assert not np.array_equal(via_pandas, df["ratio"].to_numpy())
+
+
+def test_corps_de_requete_valeurs_manquantes_en_null_et_entiers_conserves() -> None:
+    """Format dataframe_split sans index : NaN et None deviennent null, un entier reste entier."""
+    df = pd.DataFrame({"montant": [1.5, np.nan], "enfants": [0, 2], "contrat": ["Cash loans", None]})
+    body = json.loads(ScoringServer.request_body(df))
+    assert body == {
+        "dataframe_split": {
+            "columns": ["montant", "enfants", "contrat"],
+            "data": [[1.5, 0, "Cash loans"], [None, 2, None]],
+        }
+    }
+    assert isinstance(body["dataframe_split"]["data"][1][1], int)
+
+
+def test_corps_de_requete_refuse_une_valeur_infinie() -> None:
+    """Une valeur infinie n'a pas de forme JSON standard : refus explicite plutôt qu'un null muet."""
+    with pytest.raises(ValueError):
+        ScoringServer.request_body(pd.DataFrame({"ratio": [np.inf]}))
+
+
+# Conseil de MLflow sur les colonnes entières sans valeur manquante : sans objet ici
+@pytest.mark.filterwarnings("ignore:Hint. Inferred schema contains integer")
+def test_corps_de_requete_relu_a_l_identique_par_le_serveur_mlflow() -> None:
+    """Chemin réel du serveur : analyse de la requête avec le schéma d'entrée du modèle."""
+    from mlflow.models import infer_signature
+    from mlflow.pyfunc.scoring_server import infer_and_parse_data
+
+    df = pd.DataFrame({"ratio": [1 / 3, np.nan, 0.1 + 0.2], "enfants": [0, 1, 2]})
+    parsed = infer_and_parse_data(
+        json.loads(ScoringServer.request_body(df)), schema=infer_signature(df).inputs
+    )
+    pd.testing.assert_frame_equal(parsed, df, check_exact=True)
+
+
+@pytest.mark.integration
 def test_modele_introuvable_arret_et_erreur_explicite(tmp_path: Path) -> None:
     """Un modèle introuvable arrête le serveur au démarrage : erreur qui renvoie au journal."""
     server = _server(tmp_path, model_uri=str(tmp_path / "absent"), port=_free_port())

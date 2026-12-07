@@ -35,28 +35,30 @@ et l'acceptation préalable du règlement de la compétition sur Kaggle).
 
 ```
 ├── notebooks/
-│   ├── V2_01_exploration_donnees.ipynb   analyse exploratoire, valeurs manquantes, stabilité (PSI)
-│   ├── V2_02_preparation_donnees.ipynb   variables, séparation développement / holdout, contrôles
-│   ├── 03_modelisation.ipynb             comparaison, optimisation, seuil, SHAP, tracking MLflow
-│   └── 04_registry_serving.ipynb         Model Registry, serving MLflow, promotion
-├── src/
+│   ├── 01_exploration_donnees.ipynb   analyse exploratoire, valeurs manquantes, stabilité (PSI)
+│   ├── 02_preparation_donnees.ipynb   variables, séparation développement / holdout, contrôles
+│   ├── 03_modelisation.ipynb          comparaison, optimisation, seuil, SHAP, tracking MLflow
+│   └── 04_registry_serving.ipynb      Model Registry, serving MLflow, promotion, stabilité des scores
+├── src/                    code nécessaire à l'exécution du projet, et lui seul
 │   ├── config.py           chemins, graine, coûts métier, adresse du serveur MLflow
 │   ├── dataset.py          téléchargement, séparation holdout, chargement pour la modélisation
 │   ├── features.py         agrégation des tables d'historique, jointures contrôlées
-│   ├── explain.py          valeurs SHAP (cache, contrôle d'additivité) ; plots.py : graphiques
+│   ├── explain.py          valeurs SHAP (contrôle d'additivité) ; plots.py : graphiques SHAP
+│   ├── monitoring.py       indice de stabilité de population (PSI) : variables et scores
 │   ├── tracking.py         provenance des runs (commit, code non commité, versions)
 │   ├── mlflow_backend.py   initialisation de PostgreSQL et lancement du serveur MLflow
-│   ├── notebook_privacy.py contrôle d'absence de données individuelles dans les notebooks
-│   ├── cache_io.py         écriture atomique des caches ; fingerprint.py : empreintes du code
 │   └── modeling/
-│       ├── train.py        coût métier, seuil, validation croisée, arrêt anticipé, métriques
-│       ├── cv_cache.py     cache des validations croisées
+│       ├── train.py        coût métier, seuil, validation croisée, comparaison appariée, métriques
 │       ├── predict.py      modèle servi : pipeline + seuil (mlflow.pyfunc)
-│       └── registry.py     enregistrement, alias candidate / champion, garde de promotion
-├── tests/                  tests pytest (métier, données, MLflow, SHAP, serving, notebooks)
-├── scripts/start_mlflow_server.ps1
-├── reports/                notebooks exécutés archivés
-├── .github/                intégration continue (CI), livraison (CD)
+│       ├── registry.py     enregistrement, alias candidate / champion, garde de promotion
+│       └── serving.py      démarrage et arrêt du serveur de scoring (mlflow models serve)
+├── scripts/
+│   ├── start_mlflow_server.ps1   démarrage du serveur de suivi MLflow
+│   └── notebook_privacy.py       outil de publication : retrait des données individuelles
+├── tests/                  tests pytest (métier, données, MLflow, SHAP, serving, PSI, notebooks)
+├── docs/                   décisions d'architecture (adr/) et tutoriel d'exécution
+├── reports/                notebooks exécutés archivés (contrôle et exécution complète)
+├── .github/                intégration continue (CI, Linux et Windows), livraison (CD)
 ├── pyproject.toml, uv.lock dépendances déclarées et figées
 ├── requirements.txt        export de uv.lock, sans les dépendances de développement
 └── .env.example            modèle de configuration locale
@@ -75,10 +77,9 @@ uv sync --locked                 # environnement .venv identique au verrou uv.lo
 Copy-Item .env.example .env      # puis renseigner .env (jamais versionné)
 ```
 
-uv crée l'environnement dans `.venv`. Pour le placer ailleurs, définir `UV_PROJECT_ENVIRONMENT`
-dans la session avant toute commande uv (chemin relatif à la racine du projet, par exemple
-`$env:UV_PROJECT_ENVIRONMENT = "P6_MLOps"`) : le script de démarrage du serveur suit la même
-variable. Sans elle, uv recrée `.venv`.
+uv crée l'environnement dans `.venv`, seul environnement du projet : les notebooks, le serveur
+MLflow et le serveur de scoring l'utilisent tous (dans VS Code, choisir
+`.venv\Scripts\python.exe` comme interpréteur et comme noyau).
 
 `.env` contient l'URI de la base PostgreSQL du serveur MLflow (`MLFLOW_BACKEND_STORE_URI`), lue
 par le seul processus serveur, et, si besoin, le token Kaggle et les coûts `COST_FN` / `COST_FP`
@@ -95,24 +96,36 @@ powershell -ExecutionPolicy Bypass -File scripts\start_mlflow_server.ps1
 Dans un second terminal, exécuter les notebooks dans l'ordre :
 
 ```powershell
-uv run jupyter nbconvert --to notebook --execute --inplace notebooks/V2_01_exploration_donnees.ipynb
-uv run jupyter nbconvert --to notebook --execute --inplace notebooks/V2_02_preparation_donnees.ipynb
-uv run jupyter nbconvert --to notebook --execute --inplace notebooks/03_modelisation.ipynb
+uv run jupyter nbconvert --to notebook --execute --inplace notebooks/01_exploration_donnees.ipynb
+uv run jupyter nbconvert --to notebook --execute --inplace notebooks/02_preparation_donnees.ipynb
+uv run jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks/03_modelisation.ipynb
 uv run jupyter nbconvert --to notebook --execute --inplace notebooks/04_registry_serving.ipynb
 ```
 
 Le notebook 02 écrit `train.parquet`, `holdout.parquet` et `test.parquet` dans `data/processed/`.
-L'exécution complète du notebook 03 dure environ deux heures. Une exécution de contrôle rapide
-(`$env:P6_QUICK_RUN = "1"`) utilise 20 % du jeu de développement et 4 configurations
-d'hyperparamètres, évalue sur un jeu de substitution sans jamais ouvrir le holdout, et écrit dans
-une expérience MLflow distincte (`home-credit-scoring-controle`). Le notebook 04 suit la même
-variable et enregistre alors le modèle sous `home-credit-scoring-controle` ; la retirer ensuite
-avec `Remove-Item Env:P6_QUICK_RUN`.
+L'exécution complète du notebook 03 dure plusieurs heures (durée mesurée : voir son bilan).
+
+Une **exécution de contrôle** vérifie la chaîne en moins d'une heure : 20 % du jeu de
+développement, 4 configurations d'hyperparamètres, évaluation sur un jeu de substitution sans
+jamais ouvrir le holdout, expérience MLflow distincte (`home-credit-scoring-controle`) et modèle
+enregistré sous `home-credit-scoring-controle`. Les copies exécutées sont écrites dans
+`reports/controle/`, sans modifier les notebooks :
+
+```powershell
+$env:P6_QUICK_RUN = "1"
+uv run jupyter nbconvert --to notebook --execute --output-dir reports/controle notebooks/03_modelisation.ipynb
+uv run jupyter nbconvert --to notebook --execute --output-dir reports/controle notebooks/04_registry_serving.ipynb
+Remove-Item Env:P6_QUICK_RUN
+```
+
+Le code (`src/`, `tests/`, `scripts/`, `pyproject.toml`, `uv.lock`) doit être **commité avant
+l'exécution complète** : le run est étiqueté avec son commit, et la garde de promotion du
+notebook 04 refuse un modèle entraîné sur du code non commité, qu'aucun commit ne reproduirait.
 
 Avant tout commit, retirer les sorties qui montrent des clients individuels (vérifié par la CI) :
 
 ```powershell
-uv run python -m src.notebook_privacy --redact (Get-ChildItem notebooks\*.ipynb).FullName
+uv run python scripts/notebook_privacy.py --redact (Get-ChildItem notebooks\*.ipynb, reports\controle\*.ipynb).FullName
 ```
 
 ## Entraînement et évaluation du modèle
@@ -122,19 +135,28 @@ uv run python -m src.notebook_privacy --redact (Get-ChildItem notebooks\*.ipynb)
   out-of-fold d'une validation croisée `StratifiedKFold` à 5 plis ; le holdout ne sert qu'à
   l'évaluation finale. Les transformations sont ajustées dans des pipelines scikit-learn, pli par pli.
 - **Modèles comparés** : référence triviale, régression logistique, forêt aléatoire,
-  HistGradientBoosting et LightGBM.
+  HistGradientBoosting, LightGBM et perceptron multicouche (activations ReLU et tanh comparées).
+  Les modèles à moins de 1 % du meilleur coût out-of-fold (`COST_EQUIVALENCE_MARGIN`) sont jugés
+  équivalents ; le plus rapide à entraîner est optimisé.
 - **Déséquilibre des classes** : aucune correction, pondération (`class_weight`) et
-  sous-échantillonnage limité aux plis d'entraînement sont comparés.
+  sous-échantillonnage limité aux plis d'entraînement sont comparés ; à moins de 1 % du meilleur
+  coût, l'option aux probabilités les mieux calibrées (Brier) est retenue.
+- **Validation des variables** : chaque bloc de variables est retiré à tour de rôle et comparé à
+  la référence pli par pli ; il n'est retiré que si l'écart d'AUC et de coût reste inférieur à
+  une erreur-type (règle de l'erreur-type, Hastie, Tibshirani et Friedman). La suppression
+  combinée des blocs retenus est contrôlée de la même façon.
 - **Hyperparamètres** : 20 configurations LightGBM tirées au hasard (`ParameterSampler`),
-  classées par coût métier moyen out-of-fold. Le nombre d'arbres est fixé par arrêt anticipé
-  sur la seule AUC (10 % du pli d'entraînement, patience de 200 itérations), journalisé dans
-  MLflow pour chaque pli.
+  classées par coût métier moyen out-of-fold ; un tableau signale les valeurs retenues restées
+  sur une borne de l'espace de recherche. Le nombre d'arbres est fixé par arrêt anticipé sur la
+  seule AUC (10 % du pli d'entraînement, patience de 200 itérations), journalisé pour chaque pli.
 - **Seuil de décision** : celui qui minimise le coût métier sur les prédictions out-of-fold,
   parmi les seuils de 0,005 à 0,995 (pas de 0,005) ; une probabilité supérieure ou égale au
-  seuil donne la classe 1.
-- **Métriques** : coût métier total et moyen, ROC-AUC, PR-AUC, score de Brier, précision, rappel,
-  F1, accuracy, matrice de confusion. Une ROC-AUC supérieure à 0,82 est traitée comme suspecte
-  (fuite ou surapprentissage à rechercher).
+  seuil donne la classe 1. Il est comparé au seuil théorique de probabilités calibrées,
+  COST_FP / (COST_FP + COST_FN) = 1/11.
+- **Métriques** : coût métier total et moyen, taux de refus, taux de défaut des demandes
+  acceptées, ROC-AUC, PR-AUC, score de Brier, précision, rappel, F1, accuracy, matrice de
+  confusion. Une ROC-AUC supérieure à 0,82 est traitée comme suspecte (fuite ou surapprentissage
+  à rechercher).
 - **Explicabilité** : valeurs SHAP (TreeExplainer) globales et locales, dont l'additivité avec le
   score du modèle est vérifiée, et importance par permutation.
 - **Reproductibilité** : graine unique (`RANDOM_STATE = 42`) et LightGBM en mode déterministe
@@ -142,19 +164,63 @@ uv run python -m src.notebook_privacy --redact (Get-ChildItem notebooks\*.ipynb)
   les mêmes données, paramètres et versions, quel que soit le nombre de threads. Un autre système
   ou une autre version de LightGBM peut donner des résultats légèrement différents.
 
+## Résultats
+
+Exécution complète du 7 décembre 2026 (2 h 53 pour le notebook 03 sur le poste de
+développement, 43 runs MLflow sous `execution_2026-12-07_1247`).
+
+**Modèle retenu** : LightGBM sur les 185 variables, sans correction du déséquilibre (probabilités
+calibrées, déséquilibre traité par le seuil), 15 feuilles par arbre, 2 409 arbres, seuil de
+décision 0,085. Version 4 de `home-credit-scoring`, alias `champion`.
+
+| | OOF (train, 5 plis) | Holdout (61 503 demandes) |
+|---|---|---|
+| Coût moyen par demande (FN = 10, FP = 1) | 0,4859 | 0,4786 |
+| Coût moyen si toutes les demandes sont acceptées | 0,8073 | 0,8073 |
+| ROC-AUC | 0,7897 | 0,7912 |
+| PR-AUC | 0,2810 | 0,2946 |
+| Taux de refus | 29,5 % | 29,3 % |
+| Taux de défaut des demandes acceptées | 3,50 % | 3,42 % |
+| Rappel / précision de la classe 1 | 0,695 / 0,190 | 0,701 / 0,193 |
+
+- **Coût métier** : -40,7 % sur le holdout par rapport à l'acceptation de toutes les demandes.
+  Au seuil de 0,5, le même modèle coûterait 0,7724 par demande en OOF (0,7 % de refus), avec une
+  meilleure accuracy (0,920 contre 0,736) : l'accuracy ne mesure pas le coût.
+- **Choix mesurés** : HistGradientBoosting et LightGBM sont équivalents (écart de coût de
+  0,26 %), LightGBM est 2,3 fois plus rapide ; « aucune correction » et pondération des classes sont
+  équivalentes, la première a le meilleur Brier (0,066 contre 0,172) ; aucun bloc de variables
+  n'est retiré ; le seuil optimal (0,085) est proche du seuil théorique 1/11.
+- **Contrôles** : AUC d'apprentissage 0,834 contre 0,791 sur le holdout, aucune AUC au-dessus de
+  0,82 ; valeurs du holdout stables d'une exécution à l'autre (AUC de 0,7912 à 0,7918, coût de
+  0,4786 à 0,4815).
+- **Limites** : le holdout a déjà été lu par des exécutions antérieures (mesure confirmatoire) ;
+  le coût OOF du modèle retenu est optimiste (sélection sur les mêmes plis) ; le seuil dépend du
+  rapport de coût supposé (seuil optimal de 0,17 pour un rapport de 5, de 0,05 pour 20) ; le
+  modèle est moins bon sur les crédits renouvelables (AUC 0,767) et utilise le genre ; le serving
+  n'est testé qu'en local.
+
+Lectures détaillées et bilans : notebooks 03 (parties 2 à 12) et 04 (partie 7).
+
 ## Tracking MLflow
 
 Le serveur de suivi tourne sur `http://127.0.0.1:5000` (interface web à la même adresse). Il
 enregistre les métadonnées dans PostgreSQL et les fichiers dans `mlartifacts/`.
 
-Dans l'expérience `home-credit-scoring`, chaque run de validation croisée journalise les
-paramètres (modèle, hyperparamètres, gestion du déséquilibre, validation croisée, coûts, version
-des données, prétraitement), les métriques out-of-fold et par pli dont le seuil optimal, et une
-figure de diagnostic (matrice de confusion, courbes ROC et précision-rappel, coût selon le seuil).
-Le run `modele_final` ajoute le seuil retenu en paramètre, les métriques du holdout, les figures
-de calibration et SHAP, les importances, la politique de décision et le modèle. Tous les runs
-portent des étiquettes de provenance (commit Git, code non commité, versions des bibliothèques,
-empreinte du notebook).
+Dans l'expérience `home-credit-scoring`, chaque exécution du notebook 03 ouvre un run parent
+(`execution_<date>_<heure>`) qui contient un run imbriqué par expérience. Chaque run porte un
+nom, une description et des étiquettes (`etape`, `execution`) : le filtre
+`tags.execution = '<nom>'` isole une exécution dans l'interface.
+
+Chaque run de validation croisée journalise les paramètres (modèle, hyperparamètres, gestion du
+déséquilibre, validation croisée, coûts, version des données, prétraitement), les métriques
+out-of-fold et par pli (AUC, coût) dont le seuil optimal, et une figure de diagnostic (matrice
+de confusion, courbes ROC et précision-rappel, coût selon le seuil). `mlflow.lightgbm.autolog`
+n'est activé que pour l'ajustement du modèle final (run `apprentissage_modele_final` : courbe
+d'AUC de l'arrêt anticipé, importance native) ; dans les validations croisées, il journaliserait
+un modèle inutile à chaque pli. Le run `modele_final` ajoute le seuil retenu, les métriques du
+holdout, les figures de calibration et SHAP, les importances, la politique de décision et le
+modèle. Tous les runs portent des étiquettes de provenance (commit Git, code non commité,
+versions des bibliothèques, empreinte du notebook).
 
 ## Model Registry et serving
 
@@ -166,8 +232,10 @@ performances sont aussi documentés dans les étiquettes de la version.
 Le notebook 04 :
 
 1. enregistre la version issue du run final et lui pose l'alias `candidate` ;
-2. démarre le serveur de scoring sur le port 5001 et l'interroge en REST (journal :
-   `reports/serving.log`). Il vérifie le format de la réponse, la cohérence avec les prédictions
+2. démarre le serveur de scoring sur le port 5001 (`src/modeling/serving.py`) et l'interroge en
+   REST (journal : `reports/serving.log`), avec des requêtes écrites à la précision complète
+   (`ScoringServer.request_body` ; `DataFrame.to_json` arrondit les flottants, ce qui peut changer
+   un score). Il vérifie le format de la réponse, la cohérence avec les prédictions
    du notebook 03 (sur 2 000 demandes du holdout en lot : écart de probabilité inférieur à 1e-9
    et décisions identiques ; sur 50 demandes envoyées une par une : même écart de probabilité),
    l'application du seuil enregistré et le rejet d'une requête incomplète ;
@@ -175,9 +243,14 @@ Le notebook 04 :
    garde : ROC-AUC non suspecte, serving validé, coût inférieur à la meilleure politique triviale,
    écart de coût out-of-fold / holdout d'au plus 0,05, code commité et, face au champion en place,
    mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle)
-   et coût out-of-fold non supérieur. Le champion remplacé est noté pour un éventuel retour
-   arrière ; l'alias `candidate` est retiré. En cas de refus, le motif est affiché et consigné
-   sur la version (`validation = refusee`, tag `motif_refus`) et le champion en place reste servi.
+   et coût out-of-fold au plus 1 % au-dessus du sien (marge d'équivalence pratique
+   `COST_EQUIVALENCE_MARGIN`, fixée à l'avance). Le champion remplacé est noté
+   pour un éventuel retour arrière ; l'alias `candidate` est retiré. En cas de refus, le motif
+   est affiché et consigné sur la version (`validation = refusee`, tag `motif_refus`) et le
+   champion en place reste servi ;
+4. mesure la stabilité des scores des demandes de `application_test` par rapport au jeu
+   d'évaluation (PSI et taux de refus), consignée sur la version comme point de départ du suivi
+   de la dérive.
 
 Servir à la main la version champion (l'adresse du serveur de suivi n'est pas lue dans `.env`
 par cette commande) :
@@ -197,10 +270,13 @@ Chargement de la version champion depuis Python :
 
 - vérifie le verrou des dépendances (`uv lock --check`) et installe l'environnement figé ;
 - vérifie que `requirements.txt` correspond toujours à l'export de `uv.lock` ;
-- lance ruff (règles et formatage) et mypy en mode strict sur `src/` ;
+- lance ruff (règles et formatage) sur `src/`, `scripts/` et `tests/`, et mypy en mode strict
+  sur `src/` et `scripts/` ;
 - vérifie qu'aucun notebook publié ne contient de données individuelles ;
-- exécute les tests avec un seuil de couverture de 80 %, y compris un test d'intégration du
-  serveur MLflow sur PostgreSQL ;
+- exécute les tests sous Linux avec un seuil de couverture de 80 %, y compris un test
+  d'intégration du serveur MLflow sur PostgreSQL ;
+- exécute les tests sous Windows, système de développement du projet (démarrage réel d'un
+  serveur de scoring compris) ;
 - audite les vulnérabilités connues des dépendances figées (pip-audit).
 
 Le workflow `CD` (`.github/workflows/cd.yml`), déclenché sur `main` et sur les étiquettes
@@ -217,9 +293,10 @@ Depuis la racine du projet :
 | Mettre à jour une dépendance | `uv lock --upgrade-package <paquet>`, puis `uv sync --locked` et régénérer `requirements.txt` |
 | Régénérer `requirements.txt` après un changement de `uv.lock` | `uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o requirements.txt` |
 | Tests et couverture | `uv run pytest --cov` |
-| Règles et formatage | `uv run ruff check src tests` ; `uv run ruff format --check src tests` |
+| Tests rapides, sans démarrage de serveur ni de base | `uv run pytest -m "not integration"` |
+| Règles et formatage | `uv run ruff check src scripts tests` ; `uv run ruff format --check src scripts tests` |
 | Typage strict | `uv run mypy` |
-| Confidentialité des notebooks | `uv run python -m src.notebook_privacy --check notebooks/03_modelisation.ipynb` |
+| Confidentialité des notebooks | `uv run python scripts/notebook_privacy.py --check (Get-ChildItem notebooks\*.ipynb, reports\controle\*.ipynb).FullName` |
 | Serveur et interface MLflow | `powershell -ExecutionPolicy Bypass -File scripts\start_mlflow_server.ps1`, puis `http://127.0.0.1:5000` |
 
 ## Licence

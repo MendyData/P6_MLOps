@@ -21,7 +21,7 @@ THRESHOLD = 0.5
 
 
 def test_couts_par_defaut_fn_10_fp_1() -> None:
-    """Hypothèse métier du projet : un FN coûte 10, un FP coûte 1 (sans variable d'environnement)."""
+    """Hypothèse métier du projet : un FN coûte 10, un FP coûte 1 (valeurs figées par conftest.py)."""
     assert (COST_FN, COST_FP) == (10.0, 1.0)
     defaults = inspect.signature(business_cost).parameters
     assert (defaults["cost_fn"].default, defaults["cost_fp"].default) == (COST_FN, COST_FP)

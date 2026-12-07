@@ -1,6 +1,6 @@
 # Intégration continue : chaque modification du code passe quatre contrôles bloquants.
 #
-#   1. Qualité du code        : ruff (règles et formatage), mypy strict sur src/, verrou uv à jour,
+#   1. Qualité du code        : ruff (règles et formatage), mypy strict sur src/ et scripts/, verrou uv à jour,
 #                               requirements.txt identique à l'export du verrou.
 #   2. Tests et couverture    : confidentialité des notebooks, tests unitaires, métier, MLflow
 #                               (base PostgreSQL jetable) et SHAP sur données synthétiques,
@@ -33,9 +33,12 @@ on:
 permissions:
   contents: read
 
+# Un nouveau push annule la CI autonome encore en cours sur la même branche. Appelée par le CD
+# (workflow_call), github.workflow vaut « CD » : la CI n'est alors jamais annulée, puisqu'une
+# livraison commencée doit aller à son terme.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.workflow == 'CI' }}
 
 env:
   PYTHONUTF8: "1"
@@ -134,8 +137,10 @@ jobs:
         run: uv sync --locked
 
       - name: Aucune donnée individuelle dans les notebooks publiés
+        # Sans nullglob : un motif sans correspondance (dossier renommé ou vidé) reste tel quel
+        # et le script échoue sur ce fichier inexistant, au lieu d'un contrôle silencieusement réduit.
         run: |
-          shopt -s globstar nullglob
+          shopt -s globstar
           uv run python scripts/notebook_privacy.py --check notebooks/*.ipynb reports/**/*.ipynb
 
       - name: Tests (unitaires, métier, MLflow, SHAP, intégration PostgreSQL) et couverture
@@ -147,14 +152,26 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          uv run pytest -q -rs --cov --cov-report=term --cov-report=xml | tee pytest.log
+          uv run pytest -q -rs --cov --cov-report=term --cov-report=xml --junitxml=pytest.xml | tee pytest.log
 
-      - name: Le test d'intégration PostgreSQL a bien été exécuté (non ignoré)
+      # Preuve positive, lue dans le rapport JUnit : les tests PostgreSQL ont été collectés et
+      # aucun n'a été ignoré. Un fichier renommé ou désélectionné ferait échouer cette étape.
+      - name: Les tests d'intégration PostgreSQL ont bien été exécutés (non ignorés)
+        shell: bash
         run: |
-          if grep -E "SKIPPED.*test_mlflow_server_postgres" pytest.log; then
-            echo "::error::Test PostgreSQL ignoré : vérifier P6_TEST_POSTGRES_URI et le service postgres"
-            exit 1
-          fi
+          uv run python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = [case for case in ET.parse("pytest.xml").iter("testcase")
+                   if "test_mlflow_server_postgres" in case.get("classname", "")]
+          skipped = [case for case in cases if case.find("skipped") is not None]
+          if not cases or skipped:
+              print(f"::error::Tests PostgreSQL : {len(cases)} collectés, {len(skipped)} ignorés ; "
+                    "vérifier P6_TEST_POSTGRES_URI et le service postgres")
+              sys.exit(1)
+          print(f"Tests PostgreSQL exécutés : {len(cases)}")
+          PY
 
       - name: Rapport de couverture
         if: always()

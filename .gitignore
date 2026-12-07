@@ -106,8 +106,11 @@ kaggle.json
 contexte.md
 CLAUDE.md
 
-# Documentation de travail locale (décisions, rétrospective)
-/docs/
+# Documentation : décisions d'architecture et tutoriel publiés ; notes de travail locales
+# (plan, revues, rétrospective) hors Git
+/docs/*
+!/docs/adr/
+!/docs/tutoriel_execution.md
 
 # MLflow : artefacts locaux (mlflow.db est déjà couvert par *.db)
 /mlruns/

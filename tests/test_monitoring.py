@@ -29,6 +29,15 @@ def test_variable_categorielle_calcul_a_la_main() -> None:
     assert PSI.index(reference, current) == pytest.approx(hand_psi([0.5, 0.5], [0.8, 0.2]))
 
 
+def test_variable_numerique_binaire_traitee_par_modalites() -> None:
+    """Indicateur 0 / 1 (dix valeurs distinctes ou moins) : une classe par valeur, pas de déciles."""
+    reference = pd.Series([0] * 80 + [1] * 20)
+    current = pd.Series([0] * 50 + [1] * 50)
+    table = PSI.table(reference, current)
+    assert table.loc[0, "part_reference"] == pytest.approx(0.8 + SHARE_FLOOR)
+    assert PSI.index(reference, current) == pytest.approx(hand_psi([0.8, 0.2], [0.5, 0.5]))
+
+
 def test_classe_absente_d_une_population() -> None:
     """Une modalité absente de la référence compte, sans division par zéro."""
     reference = pd.Series(["a"] * 100)

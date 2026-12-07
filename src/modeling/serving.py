@@ -17,6 +17,7 @@ transmis au serveur commence donc toujours par ce dossier.
 import atexit
 import contextlib
 import http.client
+import json
 import os
 import signal
 import socket
@@ -29,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 from typing import IO, Any, Self
+
+import pandas as pd
 
 # Délai maximal de démarrage (chargement du modèle compris), en secondes
 STARTUP_TIMEOUT_SECONDS = 120
@@ -70,6 +73,20 @@ class ScoringServer:
             "--env-manager", "local",
             "--host", self.host, "--port", str(self.port),
         ]  # fmt: skip
+
+    @staticmethod
+    def request_body(df: pd.DataFrame) -> bytes:
+        """Corps JSON d'une requête /invocations au format dataframe_split, sans perte de précision.
+
+        DataFrame.to_json arrondit les flottants (10 chiffres significatifs par défaut, 15 au plus) :
+        une valeur arrondie peut passer de l'autre côté d'un seuil de coupure d'un arbre et changer
+        le score servi. Les valeurs passent donc par les scalaires Python, que json écrit sous leur
+        forme la plus courte relue à l'identique ; une valeur manquante (NaN, None) devient null.
+        Une valeur infinie, sans forme JSON standard, lève ValueError.
+        """
+        values = df.astype(object).where(df.notna(), None).to_numpy().tolist()
+        payload = {"dataframe_split": {"columns": [str(column) for column in df.columns], "data": values}}
+        return json.dumps(payload, allow_nan=False).encode()
 
     def environment(self, base: Mapping[str, str]) -> dict[str, str]:
         """Environnement du serveur : celui reçu, l'URI de suivi, et les exécutables en tête du PATH."""
