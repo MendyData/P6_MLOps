@@ -7,7 +7,9 @@ Cycle de vie d'une version (MLflow 3.x : alias, les stages sont dépréciés dep
    sont passés ;
 4. alias ``champion`` et tag ``validation = valide``, seulement si la garde de promotion
    l'autorise ; l'alias ``candidate`` est alors retiré et le tag ``previous_champion``
-   conserve le numéro du champion remplacé, pour un retour arrière.
+   conserve le numéro du champion remplacé, pour un retour arrière. En cas de refus, la
+   version reçoit ``validation = refusee`` et son motif (tag ``motif_refus``) ; le champion
+   en place reste servi.
 
 Seule une version au statut ``READY`` peut devenir candidate ou champion.
 
@@ -30,6 +32,11 @@ CANDIDATE_ALIAS = "candidate"
 CHAMPION_ALIAS = "champion"
 SERVING_CHECKED_TAG = "serving_checked"
 VALIDATION_TAG = "validation"
+# Verdicts de la garde inscrits dans le tag validation (« en_attente » est posé à l'enregistrement)
+VALIDATION_ACCEPTED = "valide"
+VALIDATION_REFUSED = "refusee"
+# Motifs du dernier refus de la garde, texte identique à celui de PromotionRefusedError
+REFUSAL_REASON_TAG = "motif_refus"
 # Numéro de la version champion remplacée par une promotion : cible d'un retour arrière
 PREVIOUS_CHAMPION_TAG = "previous_champion"
 # Tags numériques posés à l'enregistrement de la version, lus par la garde de promotion
@@ -55,7 +62,15 @@ READY_STATUS = "READY"
 
 
 class PromotionRefusedError(RuntimeError):
-    """Promotion refusée par la garde : le champion en place reste servi."""
+    """Promotion refusée (garde ou prérequis non remplis) : le champion en place reste servi."""
+
+
+class GuardRefusedError(PromotionRefusedError):
+    """Verdict de la garde, consigné sur la version : résultat attendu, non une anomalie.
+
+    Un prérequis non rempli (alias ``candidate`` absent) lève PromotionRefusedError seule :
+    intercepter cette sous-classe ne masque pas une étape manquante du processus.
+    """
 
 
 class VersionNotReadyError(RuntimeError):
@@ -272,12 +287,25 @@ class ModelRegistryManager:
         """Atteste que les contrôles du serving sont passés pour cette version."""
         self.client.set_model_version_tag(self.model_name, str(version), SERVING_CHECKED_TAG, "true")
 
+    def _record_refusal(self, version: str, reason: str) -> None:
+        """Consigne le refus de la garde sur la version, qui resterait sinon « en_attente ».
+
+        Le motif est posé avant le verdict : une version refusée n'existe jamais sans son motif.
+        """
+        self.client.set_model_version_tag(self.model_name, version, REFUSAL_REASON_TAG, reason)
+        self.client.set_model_version_tag(self.model_name, version, VALIDATION_TAG, VALIDATION_REFUSED)
+
     def promote(self, version: str, guard: PromotionGuard = PromotionGuard()) -> VersionMetrics | None:
         """Fait de la version candidate le champion validé, si la garde l'autorise.
 
         Renvoie les mesures du champion précédent (None s'il n'y en avait pas ; la version
         elle-même si elle était déjà champion). Le tag de validation est posé avant l'alias :
         un champion n'existe jamais sans lui. Seule une version au statut READY est promue.
+
+        Refus de la garde (GuardRefusedError) : la version reçoit ``validation = refusee`` et le
+        tag ``motif_refus`` (texte de l'exception, remplacé à chaque refus), sauf si elle est déjà
+        champion ; l'alias ``candidate`` reste sur elle et le champion en place n'est pas modifié.
+        Une promotion réussie retire ce motif et passe ``validation`` à ``valide``.
 
         Quand la promotion remplace un autre champion, la nouvelle version reçoit le tag
         ``previous_champion`` avec le numéro de l'ancienne. Retour arrière : réattribuer
@@ -300,8 +328,15 @@ class ModelRegistryManager:
         previous = self.champion_metrics()
         refusals = guard.refusals(candidate, previous)
         if refusals:
-            raise PromotionRefusedError("Promotion refusée : " + " ; ".join(refusals))
-        self.client.set_model_version_tag(self.model_name, str(version), VALIDATION_TAG, "valide")
+            reason = " ; ".join(refusals)
+            # Le champion en place reste servi : il garde son verdict « valide »
+            if previous is None or previous.version != candidate.version:
+                self._record_refusal(str(version), reason)
+            raise GuardRefusedError(f"Promotion refusée : {reason}")
+        # Version refusée auparavant : son motif ne décrit plus son état
+        if REFUSAL_REASON_TAG in model_version.tags:
+            self.client.delete_model_version_tag(self.model_name, str(version), REFUSAL_REASON_TAG)
+        self.client.set_model_version_tag(self.model_name, str(version), VALIDATION_TAG, VALIDATION_ACCEPTED)
         if previous is not None and previous.version != candidate.version:
             self.client.set_model_version_tag(
                 self.model_name, str(version), PREVIOUS_CHAMPION_TAG, previous.version

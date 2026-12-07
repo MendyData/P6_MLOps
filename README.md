@@ -176,7 +176,8 @@ Le notebook 04 :
    écart de coût out-of-fold / holdout d'au plus 0,05, code commité et, face au champion en place,
    mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle)
    et coût out-of-fold non supérieur. Le champion remplacé est noté pour un éventuel retour
-   arrière ; l'alias `candidate` est retiré.
+   arrière ; l'alias `candidate` est retiré. En cas de refus, le motif est affiché et consigné
+   sur la version (`validation = refusee`, tag `motif_refus`) et le champion en place reste servi.
 
 Servir à la main la version champion (l'adresse du serveur de suivi n'est pas lue dans `.env`
 par cette commande) :

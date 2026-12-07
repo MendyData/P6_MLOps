@@ -20,6 +20,9 @@ from src.modeling.registry import (
     CHAMPION_ALIAS,
     COST_GAP_ROUNDING_TOLERANCE,
     PREVIOUS_CHAMPION_TAG,
+    REFUSAL_REASON_TAG,
+    VALIDATION_TAG,
+    GuardRefusedError,
     ModelRegistryManager,
     PromotionGuard,
     PromotionRefusedError,
@@ -296,9 +299,14 @@ def _registered(manager, run_id, model_uri, tags):
 def test_promote_refuses_version_without_candidate_alias(registry):
     manager, run_id, model_uri, client = registry
     version = _registered(manager, run_id, model_uri, VALID_TAGS)
-    with pytest.raises(PromotionRefusedError, match="candidate"):
+    with pytest.raises(PromotionRefusedError, match="candidate") as refused:
         manager.promote(version)
+    # Prérequis non rempli, pas un verdict de la garde : le notebook 04 doit s'arrêter
+    assert not isinstance(refused.value, GuardRefusedError)
     assert CHAMPION_ALIAS not in client.get_registered_model(MODEL_NAME).aliases
+    # Version jamais soumise à la garde : aucun verdict n'est consigné
+    tags = client.get_model_version(MODEL_NAME, version).tags
+    assert VALIDATION_TAG not in tags and REFUSAL_REASON_TAG not in tags
 
 
 def test_promote_refuses_suspicious_auc_and_keeps_no_champion(registry):
@@ -307,11 +315,49 @@ def test_promote_refuses_suspicious_auc_and_keeps_no_champion(registry):
     version = _registered(manager, run_id, model_uri, tags)
     manager.mark_candidate(version)
     manager.mark_serving_checked(version)
-    with pytest.raises(PromotionRefusedError, match=re.escape(str(AUC_SUSPICION_THRESHOLD))):
+    with pytest.raises(GuardRefusedError, match=re.escape(str(AUC_SUSPICION_THRESHOLD))) as refused:
         manager.promote(version)
     model = client.get_registered_model(MODEL_NAME)
     assert CHAMPION_ALIAS not in model.aliases
-    assert "validation" not in client.get_model_version(MODEL_NAME, version).tags
+    # Le refus de la garde est consigné sur la version, avec le motif exact de l'exception
+    tags = client.get_model_version(MODEL_NAME, version).tags
+    assert tags[VALIDATION_TAG] == "refusee"
+    assert str(refused.value) == f"Promotion refusée : {tags[REFUSAL_REASON_TAG]}"
+    assert str(AUC_SUSPICION_THRESHOLD) in tags[REFUSAL_REASON_TAG]
+
+
+def test_repeated_refusal_replaces_the_reason(registry):
+    manager, run_id, model_uri, client = registry
+    version = _checked_candidate(manager, run_id, model_uri, VALID_TAGS)
+    with pytest.raises(GuardRefusedError):
+        manager.promote(version, guard=PromotionGuard(auc_suspicion_threshold=0.5))
+
+    # Écart OOF / évaluation de VALID_TAGS : 0,005, au-dessus de cette limite
+    with pytest.raises(GuardRefusedError):
+        manager.promote(version, guard=PromotionGuard(max_cost_gap=0.001))
+
+    # Seul le dernier refus est décrit : le motif précédent est remplacé, pas cumulé
+    tags = client.get_model_version(MODEL_NAME, version).tags
+    assert tags[VALIDATION_TAG] == "refusee"
+    assert "écart de coût" in tags[REFUSAL_REASON_TAG]
+    assert "ROC-AUC" not in tags[REFUSAL_REASON_TAG]
+
+
+def test_version_refused_then_promoted_loses_its_refusal_reason(registry):
+    manager, run_id, model_uri, client = registry
+    version = _registered(manager, run_id, model_uri, VALID_TAGS)
+    manager.mark_candidate(version)
+    manager.mark_serving_checked(version)
+    with pytest.raises(PromotionRefusedError):
+        manager.promote(version, guard=PromotionGuard(auc_suspicion_threshold=0.5))
+    assert REFUSAL_REASON_TAG in client.get_model_version(MODEL_NAME, version).tags
+
+    manager.promote(version)
+
+    tags = client.get_model_version(MODEL_NAME, version).tags
+    assert tags[VALIDATION_TAG] == "valide"
+    assert REFUSAL_REASON_TAG not in tags  # un champion ne porte pas de motif de refus périmé
+    assert str(client.get_registered_model(MODEL_NAME).aliases[CHAMPION_ALIAS]) == version
 
 
 def test_missing_tags_give_explicit_error(registry):
@@ -469,7 +515,10 @@ def test_promote_worse_version_keeps_champion(champion_v1):
     aliases = client.get_registered_model(MODEL_NAME).aliases
     assert str(aliases[CHAMPION_ALIAS]) == first
     tags = client.get_model_version(MODEL_NAME, second).tags
-    assert "validation" not in tags and PREVIOUS_CHAMPION_TAG not in tags
+    assert tags[VALIDATION_TAG] == "refusee" and PREVIOUS_CHAMPION_TAG not in tags
+    assert f"champion (version {first})" in tags[REFUSAL_REASON_TAG]
+    # Le champion en place garde son verdict : seul le candidat refusé est marqué
+    assert client.get_model_version(MODEL_NAME, first).tags[VALIDATION_TAG] == "valide"
 
 
 def test_promote_version_with_other_costs_keeps_champion(champion_v1):
@@ -483,6 +532,19 @@ def test_promote_version_with_other_costs_keeps_champion(champion_v1):
     with pytest.raises(PromotionRefusedError, match="coûts métier") as refused:
         manager.promote(second)
     assert "supérieur à celui du champion" not in str(refused.value)
+    assert str(client.get_registered_model(MODEL_NAME).aliases[CHAMPION_ALIAS]) == first
+
+
+def test_refused_current_champion_keeps_its_verdict(champion_v1):
+    manager, client, first = champion_v1
+    manager.mark_candidate(first)
+
+    with pytest.raises(PromotionRefusedError):
+        manager.promote(first, guard=PromotionGuard(auc_suspicion_threshold=0.5))
+
+    # Toujours servi : un champion ne porte jamais d'autre verdict que « valide »
+    tags = client.get_model_version(MODEL_NAME, first).tags
+    assert tags[VALIDATION_TAG] == "valide" and REFUSAL_REASON_TAG not in tags
     assert str(client.get_registered_model(MODEL_NAME).aliases[CHAMPION_ALIAS]) == first
 
 
