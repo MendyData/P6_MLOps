@@ -19,6 +19,11 @@ Construire un modèle de scoring :
 Le modèle est servi et testé **en local** : il est préparé pour une préproduction, il n'est pas
 déployé en production.
 
+## Architecture MLflow
+<img width="810" height="530" alt="image" src="https://github.com/user-attachments/assets/7e33f62a-a75e-4b5f-a037-c66096e369dc" />
+
+
+
 ## Données
 
 Jeu [Home Credit Default Risk](https://www.kaggle.com/competitions/home-credit-default-risk)
