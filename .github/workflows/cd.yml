@@ -58,7 +58,7 @@ jobs:
           version="${GITHUB_REF_NAME//\//-}"
           archive="p6-mlops-${version}-${GITHUB_SHA::7}.zip"
           zip -r "$archive" README.md LICENCE pyproject.toml uv.lock requirements.txt .env.example \
-            docs/adr docs/tutoriel_execution.md src tests scripts notebooks/*.ipynb reports \
+            docs/adr src tests scripts notebooks/*.ipynb reports \
             -x "*/__pycache__/*" "reports/local/*"
           sha256sum "$archive" > "$archive.sha256"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
@@ -74,7 +74,7 @@ jobs:
           sha256sum --check "$ARCHIVE.sha256"
           mkdir verification && unzip -q "$ARCHIVE" -d verification
           for required in pyproject.toml uv.lock src/modeling/predict.py src/modeling/registry.py \
-                          docs/adr/README.md docs/tutoriel_execution.md; do
+                          docs/adr/README.md; do
             test -f "verification/$required" || { echo "::error::$required absent de l'archive"; exit 1; }
           done
           # Aucun secret ni donnée : pas de .env, pas de données, pas d'artefacts MLflow.

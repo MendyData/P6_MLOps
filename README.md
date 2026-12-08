@@ -56,7 +56,7 @@ et l'acceptation préalable du règlement de la compétition sur Kaggle).
 │   ├── start_mlflow_server.ps1   démarrage du serveur de suivi MLflow
 │   └── notebook_privacy.py       outil de publication : retrait des données individuelles
 ├── tests/                  tests pytest (métier, données, MLflow, SHAP, serving, PSI, notebooks)
-├── docs/                   décisions d'architecture (adr/) et tutoriel d'exécution
+├── docs/                   décisions d'architecture (adr/)
 ├── reports/                notebooks exécutés archivés (contrôle et exécution complète)
 ├── .github/                intégration continue (CI, Linux et Windows), livraison (CD)
 ├── pyproject.toml, uv.lock dépendances déclarées et figées

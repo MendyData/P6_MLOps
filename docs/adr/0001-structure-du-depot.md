@@ -22,7 +22,7 @@ séparée du code, et le dépôt ne doit contenir que ce qui sert à faire tourn
   (`start_mlflow_server.ps1`) et retrait des données individuelles avant publication
   (`notebook_privacy.py`).
 - Données (`data/`), magasin d'artefacts MLflow (`mlartifacts/`) et fichier `.env` sont exclus de
-  Git ; `reports/` archive les notebooks exécutés ; `docs/` contient les ADR et le tutoriel.
+  Git ; `reports/` archive les notebooks exécutés ; `docs/` ne publie que les ADR.
 
 ## Alternatives étudiées
 
