@@ -11,8 +11,10 @@ import pytest
 from mlflow.store.tracking import DEFAULT_ARTIFACTS_URI
 from sqlalchemy import create_engine, text
 
+import src.mlflow_backend
 from src.mlflow_backend import (
     BACKEND_URI_VARIABLE,
+    BackendCli,
     BackendStoreUri,
     MissingBackendUriError,
     SchemaInitializer,
@@ -166,3 +168,31 @@ class TestServerLauncher:
         environment = ServerLauncher(BackendStoreUri(POSTGRES_URI)).environment(base)
         assert environment[BACKEND_URI_VARIABLE] == POSTGRES_URI
         assert BACKEND_URI_VARIABLE not in base
+
+
+class TestBackendCli:
+    """Interface en ligne de commande : codes de retour et aucune fuite du mot de passe."""
+
+    def test_uri_absente_code_1_et_message(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Sans .env ni variable de session, la commande s'arrête avec le code 1 et nomme la variable."""
+        monkeypatch.setattr(src.mlflow_backend, "ENV_FILE", tmp_path / ".env")
+        monkeypatch.delenv(BACKEND_URI_VARIABLE, raising=False)
+        assert BackendCli.main(["init"]) == 1
+        assert BACKEND_URI_VARIABLE in capsys.readouterr().err
+
+    def test_echec_du_schema_sans_mot_de_passe_affiche(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Une erreur de connexion qui cite l'URI est masquée avant affichage ; échec signalé."""
+
+        def failing_initialize(self: SchemaInitializer) -> None:
+            """Simule une erreur du pilote qui recopie l'URI complète."""
+            raise RuntimeError(f"connexion impossible : {POSTGRES_URI}")
+
+        monkeypatch.setattr(SchemaInitializer, "initialize", failing_initialize)
+        assert BackendCli.initialize_schema(BackendStoreUri(POSTGRES_URI)) is False
+        output = capsys.readouterr()
+        assert SECRET not in output.out + output.err
+        assert "RuntimeError" in output.err

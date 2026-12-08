@@ -9,7 +9,7 @@ from pathlib import Path
 import nbformat
 import pytest
 
-from notebook_privacy import PRIVATE_TAG, REDACTION_NOTE, NotebookPrivacy, main
+from notebook_privacy import PRIVATE_TAG, REDACTION_NOTE, NotebookPrivacy, PrivacyCli
 
 # Durée maximale d'analyse d'une longue sortie : large marge pour une machine de CI lente
 # (quelques dixièmes de seconde en temps linéaire, plusieurs dizaines en temps quadratique)
@@ -183,9 +183,9 @@ def test_ligne_de_commande(tmp_path: Path) -> None:
     """--check échoue tant qu'il reste des données ; --redact les retire du fichier."""
     path = tmp_path / "nb.ipynb"
     nbformat.write(nbformat.v4.new_notebook(cells=[code_cell(TOP_INCOMES)]), path)
-    assert main(["--check", str(path)]) == 1
-    assert main(["--redact", str(path)]) == 0
-    assert main(["--check", str(path)]) == 0
+    assert PrivacyCli.main(["--check", str(path)]) == 1
+    assert PrivacyCli.main(["--redact", str(path)]) == 0
+    assert PrivacyCli.main(["--check", str(path)]) == 0
     assert "114967" not in path.read_text(encoding="utf-8")
 
 
@@ -244,9 +244,9 @@ def test_ligne_de_commande_sur_trace_d_erreur(tmp_path: Path) -> None:
     """--check échoue sur un chemin local dans une trace ; --redact l'efface du fichier."""
     path = tmp_path / "nb.ipynb"
     nbformat.write(nbformat.from_dict(notebook_with(error_output("échec", TRACEBACK_WITH_PATH))), path)
-    assert main(["--check", str(path)]) == 1
-    assert main(["--redact", str(path)]) == 0
-    assert main(["--check", str(path)]) == 0
+    assert PrivacyCli.main(["--check", str(path)]) == 1
+    assert PrivacyCli.main(["--redact", str(path)]) == 0
+    assert PrivacyCli.main(["--check", str(path)]) == 0
     assert "Bob" not in path.read_text(encoding="utf-8")
 
 
@@ -332,7 +332,7 @@ def test_ecriture_atomique_sans_fichier_temporaire(tmp_path: Path) -> None:
     """--redact remplace le fichier sans laisser de fichier temporaire dans le dossier."""
     path = tmp_path / "nb.ipynb"
     nbformat.write(nbformat.v4.new_notebook(cells=[code_cell(TOP_INCOMES)]), path)
-    assert main(["--redact", str(path)]) == 0
+    assert PrivacyCli.main(["--redact", str(path)]) == 0
     assert sorted(p.name for p in tmp_path.iterdir()) == ["nb.ipynb"]
 
 
@@ -350,6 +350,6 @@ def test_ecriture_interrompue_laisse_l_original_intact(
 
     monkeypatch.setattr("notebook_privacy.os.replace", failing_replace)
     with pytest.raises(OSError, match="disque plein"):
-        main(["--redact", str(path)])
+        PrivacyCli.main(["--redact", str(path)])
     assert path.read_bytes() == original
     assert sorted(p.name for p in tmp_path.iterdir()) == ["nb.ipynb"]

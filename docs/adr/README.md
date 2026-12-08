@@ -16,3 +16,4 @@ ADR fixent les règles qui encadrent ces choix. Gabarit : [template.md](template
 | [0007](0007-backend-mlflow-et-artefacts.md) | Serveur MLflow sur PostgreSQL et stockage des artefacts | acceptée | 2026-12-07 |
 | [0008](0008-journalisation-mlflow.md) | Journalisation MLflow et provenance des runs | acceptée | 2026-12-07 |
 | [0009](0009-modele-servi-et-serving.md) | Modèle servi, serving local et promotion | acceptée | 2026-12-07 |
+| [0010](0010-regroupement-en-classes.md) | Regroupement des fonctions en classes et compatibilité des modèles enregistrés | acceptée | 2026-12-08 |

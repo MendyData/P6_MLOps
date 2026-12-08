@@ -4,6 +4,14 @@ Toutes les comparaisons de modèles du notebook 03 passent par ce module, pour g
 les mêmes plis, les mêmes métriques et la même règle de décision.
 
 Règle de décision : prédire 1 (refus) si P(TARGET = 1) >= seuil.
+
+Classes :
+- BusinessCost : coût métier, courbe de coût, seuil optimal, politique sans modèle ;
+- ScoreEvaluator : toutes les métriques du projet à un seuil donné ;
+- Preprocessing : prétraitement appris dans le pipeline, noms des colonnes one-hot ;
+- PipelineFitting : entraînement d'un pipeline, arrêt anticipé de LightGBM ;
+- CrossValidation : plis, sous-échantillonnage, validation croisée out-of-fold, erreur-type ;
+- CVResult et PairedComparison : résultats d'une validation croisée, comparaison appariée.
 """
 
 import re
@@ -37,7 +45,7 @@ from src.config import COST_FN, COST_FP, RANDOM_STATE
 
 # Seuils étudiés : pas de 0,005 entre 0 et 1
 THRESHOLDS = np.round(np.arange(0.005, 1.0, 0.005), 3)
-# Lecture seule : valeur par défaut partagée par tous les appels de cost_curve
+# Lecture seule : valeur par défaut partagée par tous les appels de BusinessCost.curve
 THRESHOLDS.setflags(write=False)
 
 # Taille de l'échantillon du pli d'entraînement pour l'AUC d'entraînement (coût de calcul)
@@ -62,302 +70,299 @@ Folds = Iterable[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]
 
 
 # ---------------------------------------------------------------------------
-# Contrôle des entrées
-# ---------------------------------------------------------------------------
-def _validated_probabilities(proba: Vector) -> npt.NDArray[np.float64]:
-    """Probabilités sous forme de tableau, après contrôle : ni NaN, ni valeur hors de [0, 1].
-
-    Une probabilité NaN n'est ni inférieure ni supérieure au seuil : un défaut NaN ne serait
-    jamais compté en FN et le coût, donc le seuil choisi, serait faux sans alerte.
-    """
-    scores = np.asarray(proba, dtype=np.float64)
-    if np.isnan(scores).any():
-        raise ValueError(f"{int(np.isnan(scores).sum())} probabilité(s) manquante(s) (NaN)")
-    if ((scores < 0) | (scores > 1)).any():
-        raise ValueError(
-            f"Valeurs de probabilité hors de [0, 1] : min = {scores.min()}, max = {scores.max()}"
-        )
-    return scores
-
-
-def _require_both_classes(labels: npt.NDArray[np.generic]) -> None:
-    """Refuse un jeu qui ne contient qu'une seule classe (que des défauts ou aucun défaut).
-
-    AUC et log loss y sont indéfinies, et le seuil « optimal » y est dégénéré (0 ou 1).
-    """
-    present = np.unique(labels)
-    if len(present) < 2:
-        raise ValueError(
-            f"Le jeu ne contient qu'une seule classe ({present.tolist()}) : "
-            "les deux classes (défaut et non-défaut) sont nécessaires"
-        )
-
-
-# ---------------------------------------------------------------------------
 # Coût métier et seuil
 # ---------------------------------------------------------------------------
-def business_cost(
-    y_true: Vector, y_pred: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP
-) -> dict[str, float | int]:
-    """Coût métier à partir de la matrice de confusion.
+@dataclass(frozen=True)
+class BusinessCost:
+    """Coût métier asymétrique des erreurs de décision.
 
-    Coût total = cost_fn x FN + cost_fp x FP ; coût moyen = coût total / nombre d'observations.
-    FN : client en difficulté (TARGET = 1) prédit 0 ; FP : bon client (TARGET = 0) prédit 1.
+    cost_fn : coût d'un client en difficulté accepté (FN, perte en capital) ;
+    cost_fp : coût d'un bon client refusé (FP, marge perdue). Valeurs par défaut : COST_FN et
+    COST_FP de la configuration (variables d'environnement, 10 et 1).
+
+    Les deux contrôles d'entrée (validated_probabilities, require_both_classes) sont publics :
+    ScoreEvaluator les réutilise, ce qui garde une seule définition de ce qu'est une entrée valide.
     """
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
-    total = cost_fn * fn + cost_fp * fp
-    return {
-        "cost_total": float(total),
-        "cost_mean": float(total / np.size(y_true)),
-        "fn": int(fn),
-        "fp": int(fp),
-        "tn": int(tn),
-        "tp": int(tp),
-    }
+
+    cost_fn: float = COST_FN
+    cost_fp: float = COST_FP
+
+    @staticmethod
+    def validated_probabilities(proba: Vector) -> npt.NDArray[np.float64]:
+        """Probabilités sous forme de tableau, après contrôle : ni NaN, ni valeur hors de [0, 1].
+
+        Une probabilité NaN n'est ni inférieure ni supérieure au seuil : un défaut NaN ne serait
+        jamais compté en FN et le coût, donc le seuil choisi, serait faux sans alerte.
+        """
+        scores = np.asarray(proba, dtype=np.float64)
+        if np.isnan(scores).any():
+            raise ValueError(f"{int(np.isnan(scores).sum())} probabilité(s) manquante(s) (NaN)")
+        if ((scores < 0) | (scores > 1)).any():
+            raise ValueError(
+                f"Valeurs de probabilité hors de [0, 1] : min = {scores.min()}, max = {scores.max()}"
+            )
+        return scores
+
+    @staticmethod
+    def require_both_classes(labels: npt.NDArray[np.generic]) -> None:
+        """Refuse un jeu qui ne contient qu'une seule classe (que des défauts ou aucun défaut).
+
+        AUC et log loss y sont indéfinies, et le seuil « optimal » y est dégénéré (0 ou 1).
+        """
+        present = np.unique(labels)
+        if len(present) < 2:
+            raise ValueError(
+                f"Le jeu ne contient qu'une seule classe ({present.tolist()}) : "
+                "les deux classes (défaut et non-défaut) sont nécessaires"
+            )
+
+    def compute(self, y_true: Vector, y_pred: Vector) -> dict[str, float | int]:
+        """Coût métier à partir de la matrice de confusion.
+
+        Coût total = cost_fn x FN + cost_fp x FP ; coût moyen = coût total / nombre d'observations.
+        FN : client en difficulté (TARGET = 1) prédit 0 ; FP : bon client (TARGET = 0) prédit 1.
+        """
+        tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+        total = self.cost_fn * fn + self.cost_fp * fp
+        return {
+            "cost_total": float(total),
+            "cost_mean": float(total / np.size(y_true)),
+            "fn": int(fn),
+            "fp": int(fp),
+            "tn": int(tn),
+            "tp": int(tp),
+        }
+
+    def curve(
+        self, y_true: Vector, proba: Vector, thresholds: npt.NDArray[np.float64] = THRESHOLDS
+    ) -> pd.DataFrame:
+        """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn).
+
+        Lève ValueError si une probabilité est NaN ou hors de [0, 1].
+        """
+        labels = np.asarray(y_true)
+        scores = self.validated_probabilities(proba)
+        pos, neg = scores[labels == 1], scores[labels == 0]
+        # Pour un seuil t : FN = positifs avec p < t ; FP = négatifs avec p >= t
+        fn = np.searchsorted(np.sort(pos), thresholds, side="left")
+        fp = len(neg) - np.searchsorted(np.sort(neg), thresholds, side="left")
+        total = self.cost_fn * fn + self.cost_fp * fp
+        return pd.DataFrame(
+            {
+                "threshold": thresholds,
+                "fn": fn,
+                "fp": fp,
+                "cost_total": total,
+                "cost_mean": total / len(labels),
+            }
+        )
+
+    def best_threshold(self, y_true: Vector, proba: Vector) -> tuple[float, float]:
+        """Seuil qui minimise le coût métier, et le coût moyen correspondant.
+
+        Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
+        invalide (NaN ou hors de [0, 1]).
+        """
+        self.require_both_classes(np.asarray(y_true))
+        curve = self.curve(y_true, proba)
+        # Premier seuil de coût minimal (position, et non étiquette, pour un typage exact)
+        best = curve.iloc[int(np.argmin(curve["cost_total"].to_numpy()))]
+        return float(best["threshold"]), float(best["cost_mean"])
+
+    def trivial_policy_cost(self, y_true: Vector) -> float:
+        """Coût moyen de la meilleure politique sans modèle : tout accepter ou tout refuser.
+
+        Tout accepter coûte cost_fn par demande en défaut ; tout refuser, cost_fp par bonne
+        demande. Un modèle utile doit faire mieux que le moins coûteux des deux.
+        """
+        default_rate = float(np.mean(np.asarray(y_true, dtype=float)))
+        return min(self.cost_fn * default_rate, self.cost_fp * (1 - default_rate))
 
 
-def cost_curve(
-    y_true: Vector,
-    proba: Vector,
-    thresholds: npt.NDArray[np.float64] = THRESHOLDS,
-    cost_fn: float = COST_FN,
-    cost_fp: float = COST_FP,
-) -> pd.DataFrame:
-    """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn).
+@dataclass(frozen=True)
+class ScoreEvaluator:
+    """Toutes les métriques du projet pour des probabilités et un seuil donnés."""
 
-    Lève ValueError si une probabilité est NaN ou hors de [0, 1].
-    """
-    labels = np.asarray(y_true)
-    scores = _validated_probabilities(proba)
-    pos, neg = scores[labels == 1], scores[labels == 0]
-    # Pour un seuil t : FN = positifs avec p < t ; FP = négatifs avec p >= t
-    fn = np.searchsorted(np.sort(pos), thresholds, side="left")
-    fp = len(neg) - np.searchsorted(np.sort(neg), thresholds, side="left")
-    total = cost_fn * fn + cost_fp * fp
-    return pd.DataFrame(
-        {"threshold": thresholds, "fn": fn, "fp": fp, "cost_total": total, "cost_mean": total / len(labels)}
-    )
+    business_cost: BusinessCost = field(default_factory=BusinessCost)
 
+    def evaluate(self, y_true: Vector, proba: Vector, threshold: float) -> dict[str, float | int]:
+        """Métriques de classement, de probabilité, de décision et de coût au seuil donné.
 
-def best_threshold(
-    y_true: Vector, proba: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP
-) -> tuple[float, float]:
-    """Seuil qui minimise le coût métier, et le coût moyen correspondant.
+        - classement : roc_auc, pr_auc (average precision) ;
+        - qualité des probabilités : brier, log_loss ;
+        - décision au seuil : accuracy, precision, recall, f1, matrice de confusion ;
+        - lecture métier de la décision : refusal_rate (part des demandes refusées) et
+          accepted_default_rate (taux de difficultés parmi les demandes acceptées, NaN si aucune
+          demande n'est acceptée) ;
+        - coût métier total et moyen.
 
-    Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
-    invalide (NaN ou hors de [0, 1]).
-    """
-    _require_both_classes(np.asarray(y_true))
-    curve = cost_curve(y_true, proba, cost_fn=cost_fn, cost_fp=cost_fp)
-    # Premier seuil de coût minimal (position, et non étiquette, pour un typage exact)
-    best = curve.iloc[int(np.argmin(curve["cost_total"].to_numpy()))]
-    return float(best["threshold"]), float(best["cost_mean"])
+        Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
+        invalide (NaN ou hors de [0, 1]).
+        """
+        labels = np.asarray(y_true)
+        BusinessCost.require_both_classes(labels)
+        scores = BusinessCost.validated_probabilities(proba)
+        y_pred = (scores >= threshold).astype(int)
+        metrics: dict[str, float | int] = {
+            "roc_auc": float(roc_auc_score(labels, scores)),
+            "pr_auc": float(average_precision_score(labels, scores)),
+            "brier": float(brier_score_loss(labels, scores)),
+            "log_loss": float(log_loss(labels, np.clip(scores, 1e-15, 1 - 1e-15))),
+            "accuracy": float(accuracy_score(labels, y_pred)),
+            "precision": float(precision_score(labels, y_pred, zero_division=0)),
+            "recall": float(recall_score(labels, y_pred, zero_division=0)),
+            "f1": float(f1_score(labels, y_pred, zero_division=0)),
+            "threshold": float(threshold),
+            "refusal_rate": float(np.mean(y_pred)),
+            "accepted_default_rate": self._accepted_default_rate(labels, y_pred),
+        }
+        metrics.update(self.business_cost.compute(labels, y_pred))
+        return metrics
 
+    @staticmethod
+    def _accepted_default_rate(labels: npt.NDArray[np.generic], y_pred: npt.NDArray[np.int_]) -> float:
+        """Taux de difficultés de paiement parmi les demandes acceptées (prédites 0).
 
-def trivial_policy_cost(y_true: Vector, cost_fn: float = COST_FN, cost_fp: float = COST_FP) -> float:
-    """Coût moyen de la meilleure politique sans modèle : tout accepter ou tout refuser.
-
-    Tout accepter coûte cost_fn par demande en défaut ; tout refuser, cost_fp par bonne
-    demande. Un modèle utile doit faire mieux que le moins coûteux des deux.
-    """
-    default_rate = float(np.mean(np.asarray(y_true, dtype=float)))
-    return min(cost_fn * default_rate, cost_fp * (1 - default_rate))
-
-
-def evaluate(
-    y_true: Vector, proba: Vector, threshold: float, cost_fn: float = COST_FN, cost_fp: float = COST_FP
-) -> dict[str, float | int]:
-    """Toutes les métriques du projet pour des probabilités et un seuil donnés.
-
-    - classement : roc_auc, pr_auc (average precision) ;
-    - qualité des probabilités : brier, log_loss ;
-    - décision au seuil : accuracy, precision, recall, f1, matrice de confusion ;
-    - lecture métier de la décision : refusal_rate (part des demandes refusées) et
-      accepted_default_rate (taux de difficultés parmi les demandes acceptées, NaN si aucune
-      demande n'est acceptée) ;
-    - coût métier total et moyen.
-
-    Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
-    invalide (NaN ou hors de [0, 1]).
-    """
-    labels = np.asarray(y_true)
-    _require_both_classes(labels)
-    scores = _validated_probabilities(proba)
-    y_pred = (scores >= threshold).astype(int)
-    metrics: dict[str, float | int] = {
-        "roc_auc": float(roc_auc_score(labels, scores)),
-        "pr_auc": float(average_precision_score(labels, scores)),
-        "brier": float(brier_score_loss(labels, scores)),
-        "log_loss": float(log_loss(labels, np.clip(scores, 1e-15, 1 - 1e-15))),
-        "accuracy": float(accuracy_score(labels, y_pred)),
-        "precision": float(precision_score(labels, y_pred, zero_division=0)),
-        "recall": float(recall_score(labels, y_pred, zero_division=0)),
-        "f1": float(f1_score(labels, y_pred, zero_division=0)),
-        "threshold": float(threshold),
-        "refusal_rate": float(np.mean(y_pred)),
-        "accepted_default_rate": _accepted_default_rate(labels, y_pred),
-    }
-    metrics.update(business_cost(labels, y_pred, cost_fn, cost_fp))
-    return metrics
-
-
-def _accepted_default_rate(labels: npt.NDArray[np.generic], y_pred: npt.NDArray[np.int_]) -> float:
-    """Taux de difficultés de paiement parmi les demandes acceptées (prédites 0).
-
-    C'est le risque que porte réellement le portefeuille accordé. NaN si toutes les demandes
-    sont refusées : le taux n'est alors pas défini (et non nul).
-    """
-    accepted = y_pred == 0
-    if not accepted.any():
-        return float("nan")
-    return float(np.mean(labels[accepted]))
+        C'est le risque que porte réellement le portefeuille accordé. NaN si toutes les demandes
+        sont refusées : le taux n'est alors pas défini (et non nul).
+        """
+        accepted = y_pred == 0
+        if not accepted.any():
+            return float("nan")
+        return float(np.mean(labels[accepted]))
 
 
 # ---------------------------------------------------------------------------
 # Prétraitement
 # ---------------------------------------------------------------------------
-def _one_hot_name(feature: str, category: object) -> str:
-    """Nom de colonne one-hot sans caractère spécial (refusés par LightGBM).
+class Preprocessing:
+    """Prétraitement appris sur les données d'entraînement uniquement (dans le pipeline)."""
 
-    Exemple : NAME_TYPE_SUITE = "Spouse, partner" -> NAME_TYPE_SUITE_Spouse_partner
-    """
-    return f"{feature}_" + re.sub(r"[^0-9A-Za-z]+", "_", str(category)).strip("_")
+    @staticmethod
+    def one_hot_name(feature: str, category: object) -> str:
+        """Nom de colonne one-hot sans caractère spécial (refusés par LightGBM).
 
+        Exemple : NAME_TYPE_SUITE = "Spouse, partner" -> NAME_TYPE_SUITE_Spouse_partner
+        """
+        return f"{feature}_" + re.sub(r"[^0-9A-Za-z]+", "_", str(category)).strip("_")
 
-def make_preprocessor(scale: bool, min_frequency: int = 100) -> ColumnTransformer:
-    """Prétraitement appris sur les données d'entraînement uniquement (dans le pipeline).
+    @staticmethod
+    def make(scale: bool, min_frequency: int = 100) -> ColumnTransformer:
+        """Prétraitement à placer en tête de pipeline.
 
-    - variables numériques : imputation par la médiane avec indicateurs de valeur manquante,
-      puis standardisation, si `scale` (modèles linéaires) ; laissées telles quelles sinon
-      (les modèles à arbres utilisés gèrent les NaN nativement) ;
-    - variables qualitatives : valeur manquante = modalité « Manquant », encodage one-hot,
-      modalités de moins de `min_frequency` demandes regroupées (fiche 6.2 du notebook 01),
-      modalité inconnue en production rattachée au groupe des modalités rares.
-    """
-    categorical = make_pipeline(
-        SimpleImputer(strategy="constant", fill_value="Manquant"),
-        OneHotEncoder(
-            min_frequency=min_frequency,
-            handle_unknown="infrequent_if_exist",
-            sparse_output=False,
-            feature_name_combiner=_one_hot_name,
-        ),
-    )
-    if scale:
-        numeric: Pipeline | str = make_pipeline(
-            SimpleImputer(strategy="median", add_indicator=True), StandardScaler()
+        - variables numériques : imputation par la médiane avec indicateurs de valeur manquante,
+          puis standardisation, si `scale` (modèles linéaires) ; laissées telles quelles sinon
+          (les modèles à arbres utilisés gèrent les NaN nativement) ;
+        - variables qualitatives : valeur manquante = modalité « Manquant », encodage one-hot,
+          modalités de moins de `min_frequency` demandes regroupées (fiche 6.2 du notebook 01),
+          modalité inconnue en production rattachée au groupe des modalités rares.
+        """
+        categorical = make_pipeline(
+            SimpleImputer(strategy="constant", fill_value="Manquant"),
+            OneHotEncoder(
+                min_frequency=min_frequency,
+                handle_unknown="infrequent_if_exist",
+                sparse_output=False,
+                feature_name_combiner=Preprocessing.one_hot_name,
+            ),
         )
-    else:
-        numeric = "passthrough"
-    preprocessor = ColumnTransformer(
-        [
-            ("num", numeric, make_column_selector(dtype_include="number")),
-            ("cat", categorical, make_column_selector(dtype_exclude="number")),
-        ],
-        verbose_feature_names_out=False,
-    )
-    preprocessor.set_output(transform="pandas")
-    return preprocessor
+        if scale:
+            numeric: Pipeline | str = make_pipeline(
+                SimpleImputer(strategy="median", add_indicator=True), StandardScaler()
+            )
+        else:
+            numeric = "passthrough"
+        preprocessor = ColumnTransformer(
+            [
+                ("num", numeric, make_column_selector(dtype_include="number")),
+                ("cat", categorical, make_column_selector(dtype_exclude="number")),
+            ],
+            verbose_feature_names_out=False,
+        )
+        preprocessor.set_output(transform="pandas")
+        return preprocessor
+
+
+# Seule fonction gardée au niveau du module (ADR-0010) : les modèles enregistrés avant le
+# regroupement en classes, dont la version 4, ont sérialisé ce nom ; sans lui, leur rechargement
+# (retour arrière vers l'une de ces versions) échouerait.
+_one_hot_name = Preprocessing.one_hot_name
 
 
 # ---------------------------------------------------------------------------
 # Entraînement d'un pipeline, avec arrêt anticipé pour LightGBM
 # ---------------------------------------------------------------------------
-def early_stopping_params() -> dict[str, str | int | float]:
-    """Réglages de l'arrêt anticipé de LightGBM, à enregistrer avec chaque run LightGBM."""
-    return {
-        "early_stopping_metric": EARLY_STOPPING_METRIC,
-        "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
-        "early_stopping_fraction": EARLY_STOPPING_FRACTION,
-    }
+class PipelineFitting:
+    """Entraînement d'un pipeline, sans fuite : arrêt anticipé tiré dans les données reçues."""
 
+    @staticmethod
+    def early_stopping_params() -> dict[str, str | int | float]:
+        """Réglages de l'arrêt anticipé de LightGBM, à enregistrer avec chaque run LightGBM."""
+        return {
+            "early_stopping_metric": EARLY_STOPPING_METRIC,
+            "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
+            "early_stopping_fraction": EARLY_STOPPING_FRACTION,
+        }
 
-def fit_pipeline(
-    pipeline: Pipeline,
-    X: pd.DataFrame,
-    y: pd.Series,
-    early_stopping_rounds: int = EARLY_STOPPING_ROUNDS,
-) -> Pipeline:
-    """Entraîne le pipeline. Pour LightGBM, arrêt anticipé sur l'AUC seule.
+    @staticmethod
+    def fit(
+        pipeline: Pipeline,
+        X: pd.DataFrame,
+        y: pd.Series,
+        early_stopping_rounds: int = EARLY_STOPPING_ROUNDS,
+    ) -> Pipeline:
+        """Entraîne le pipeline. Pour LightGBM, arrêt anticipé sur l'AUC seule.
 
-    L'échantillon d'arrêt anticipé (EARLY_STOPPING_FRACTION) est tiré dans les données
-    d'entraînement reçues (donc dans le pli d'entraînement en validation croisée) : le pli de
-    validation n'intervient jamais dans l'apprentissage, y compris pour fixer le nombre d'arbres.
-    """
-    leaked = [column for column in FORBIDDEN_FEATURES if column in X.columns]
-    if leaked:
-        raise ValueError(f"Colonnes interdites parmi les variables d'entraînement : {leaked}")
-    model = pipeline[-1]
-    if not isinstance(model, lgb.LGBMClassifier):
-        return pipeline.fit(X, y)
+        L'échantillon d'arrêt anticipé (EARLY_STOPPING_FRACTION) est tiré dans les données
+        d'entraînement reçues (donc dans le pli d'entraînement en validation croisée) : le pli de
+        validation n'intervient jamais dans l'apprentissage, y compris pour fixer le nombre d'arbres.
+        """
+        leaked = [column for column in FORBIDDEN_FEATURES if column in X.columns]
+        if leaked:
+            raise ValueError(f"Colonnes interdites parmi les variables d'entraînement : {leaked}")
+        model = pipeline[-1]
+        if not isinstance(model, lgb.LGBMClassifier):
+            return pipeline.fit(X, y)
 
-    X_fit, X_stop, y_fit, y_stop = train_test_split(
-        X, y, test_size=EARLY_STOPPING_FRACTION, stratify=y, random_state=RANDOM_STATE
-    )
-    preprocessing = pipeline[:-1].fit(X_fit, y_fit)
-    # eval_metric passe avant la métrique par défaut (logloss) : first_metric_only suit l'AUC
-    model.fit(
-        preprocessing.transform(X_fit),
-        y_fit,
-        eval_X=preprocessing.transform(X_stop),
-        eval_y=y_stop,
-        eval_metric=EARLY_STOPPING_METRIC,
-        callbacks=[lgb.early_stopping(early_stopping_rounds, first_metric_only=True, verbose=False)],
-    )
-    _require_stopping_metric(model)
-    return pipeline
-
-
-def _require_stopping_metric(model: lgb.LGBMClassifier) -> None:
-    """Vérifie que l'arrêt anticipé a suivi EARLY_STOPPING_METRIC, première métrique évaluée.
-
-    LightGBM ne réinsère pas une métrique déjà présente dans le paramètre metric du modèle :
-    avec metric=["binary_logloss", "auc"], first_metric_only suivrait la logloss sans erreur,
-    et le nombre d'arbres ne correspondrait plus au critère enregistré dans MLflow. L'ordre réel
-    n'est connu qu'après l'entraînement (evals_result_) : le contrôle a lieu à ce moment.
-    """
-    first_metric = next(iter(next(iter(model.evals_result_.values()))))
-    if first_metric != EARLY_STOPPING_METRIC:
-        raise ValueError(
-            f"L'arrêt anticipé a suivi « {first_metric} » au lieu de « {EARLY_STOPPING_METRIC} » : "
-            f"retirer le paramètre metric du modèle ou y placer « {EARLY_STOPPING_METRIC} » en premier."
+        X_fit, X_stop, y_fit, y_stop = train_test_split(
+            X, y, test_size=EARLY_STOPPING_FRACTION, stratify=y, random_state=RANDOM_STATE
         )
+        preprocessing = pipeline[:-1].fit(X_fit, y_fit)
+        # eval_metric passe avant la métrique par défaut (logloss) : first_metric_only suit l'AUC
+        model.fit(
+            preprocessing.transform(X_fit),
+            y_fit,
+            eval_X=preprocessing.transform(X_stop),
+            eval_y=y_stop,
+            eval_metric=EARLY_STOPPING_METRIC,
+            callbacks=[lgb.early_stopping(early_stopping_rounds, first_metric_only=True, verbose=False)],
+        )
+        PipelineFitting._require_stopping_metric(model)
+        return pipeline
 
+    @staticmethod
+    def _require_stopping_metric(model: lgb.LGBMClassifier) -> None:
+        """Vérifie que l'arrêt anticipé a suivi EARLY_STOPPING_METRIC, première métrique évaluée.
 
-def undersample(
-    X: pd.DataFrame, y: pd.Series, random_state: int = RANDOM_STATE
-) -> tuple[pd.DataFrame, pd.Series]:
-    """Sous-échantillonnage aléatoire de la classe majoritaire jusqu'à l'équilibre 1:1.
-
-    À n'appeler que sur des données d'entraînement (pli d'entraînement), jamais sur la validation.
-    """
-    rng = np.random.default_rng(random_state)
-    pos = np.flatnonzero(y.to_numpy() == 1)
-    neg = rng.choice(np.flatnonzero(y.to_numpy() == 0), size=len(pos), replace=False)
-    keep = np.sort(np.concatenate([pos, neg]))
-    return X.iloc[keep], y.iloc[keep]
+        LightGBM ne réinsère pas une métrique déjà présente dans le paramètre metric du modèle :
+        avec metric=["binary_logloss", "auc"], first_metric_only suivrait la logloss sans erreur,
+        et le nombre d'arbres ne correspondrait plus au critère enregistré dans MLflow. L'ordre réel
+        n'est connu qu'après l'entraînement (evals_result_) : le contrôle a lieu à ce moment.
+        """
+        first_metric = next(iter(next(iter(model.evals_result_.values()))))
+        if first_metric != EARLY_STOPPING_METRIC:
+            raise ValueError(
+                f"L'arrêt anticipé a suivi « {first_metric} » au lieu de « {EARLY_STOPPING_METRIC} » : "
+                f"retirer le paramètre metric du modèle ou y placer « {EARLY_STOPPING_METRIC} » en premier."
+            )
 
 
 # ---------------------------------------------------------------------------
 # Validation croisée avec prédictions out-of-fold
 # ---------------------------------------------------------------------------
-def make_folds(y: pd.Series, n_splits: int = 5) -> list[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]:
-    """Plis stratifiés fixés une fois pour toutes : toutes les expériences utilisent les mêmes."""
-    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=RANDOM_STATE)
-    return list(skf.split(np.zeros(len(y)), y))
-
-
-def _standard_error(values: npt.ArrayLike) -> float:
-    """Erreur-type de la moyenne : écart-type corrigé (ddof = 1) divisé par racine de n."""
-    sample = np.asarray(values, dtype=np.float64)
-    if len(sample) < 2:
-        raise ValueError("Une erreur-type demande au moins deux plis")
-    return float(np.std(sample, ddof=1) / np.sqrt(len(sample)))
-
-
 @dataclass
 class CVResult:
-    """Résultats d'une validation croisée."""
+    """Résultats d'une validation croisée, avec les coûts métier qui servent à la juger."""
 
     oof: npt.NDArray[np.float64]  # probabilité out-of-fold de chaque demande du train
     fold_auc: list[float] = field(default_factory=list)  # AUC de validation par pli
@@ -367,6 +372,8 @@ class CVResult:
     # Positions des demandes de chaque pli de validation : comparaisons appariées pli par pli
     valid_indices: list[npt.NDArray[np.int_]] = field(default_factory=list)
     fit_seconds: float = 0.0
+    # Coûts FN et FP du seuil optimal et des coûts par pli
+    business_cost: BusinessCost = field(default_factory=BusinessCost)
 
     def fold_costs(self, y: Vector) -> npt.NDArray[np.float64]:
         """Coût moyen de chaque pli de validation, au seuil qui minimise le coût OOF global.
@@ -377,9 +384,9 @@ class CVResult:
         donc un peu l'incertitude du coût. Elle suffit pour comparer des variantes entre elles.
         """
         labels = np.asarray(y)
-        threshold, _ = best_threshold(labels, self.oof)
+        threshold, _ = self.business_cost.best_threshold(labels, self.oof)
         costs = [
-            business_cost(labels[idx], (self.oof[idx] >= threshold).astype(int))["cost_mean"]
+            self.business_cost.compute(labels[idx], (self.oof[idx] >= threshold).astype(int))["cost_mean"]
             for idx in self.valid_indices
         ]
         return np.asarray(costs, dtype=np.float64)
@@ -390,15 +397,15 @@ class CVResult:
         Les écarts-types entre plis sont corrigés (ddof = 1), comme l'erreur-type ; cv_cost_se,
         erreur-type du coût moyen entre plis, mesure le bruit de l'estimation OOF.
         """
-        threshold, _ = best_threshold(y, self.oof)
-        metrics = evaluate(y, self.oof, threshold)
+        threshold, _ = self.business_cost.best_threshold(y, self.oof)
+        metrics = ScoreEvaluator(self.business_cost).evaluate(y, self.oof, threshold)
         fold_costs = self.fold_costs(y)
         metrics.update(
             {
                 "cv_auc_mean": float(np.mean(self.fold_auc)),
                 "cv_auc_std": float(np.std(self.fold_auc, ddof=1)),
                 "cv_cost_std": float(np.std(fold_costs, ddof=1)),
-                "cv_cost_se": _standard_error(fold_costs),
+                "cv_cost_se": CrossValidation.standard_error(fold_costs),
                 "train_auc_mean": float(np.mean(self.fold_train_auc)),
                 "fit_seconds": self.fit_seconds,
             }
@@ -408,52 +415,91 @@ class CVResult:
         return metrics
 
 
-def cross_validate_oof(
-    pipeline: Pipeline,
-    X: pd.DataFrame,
-    y: pd.Series,
-    folds: Folds,
-    resample: bool = False,
-    train_auc_sample: int = DEFAULT_TRAIN_AUC_SAMPLE,
-) -> CVResult:
-    """Validation croisée : un pipeline neuf par pli, prédictions out-of-fold.
+class CrossValidation:
+    """Validation croisée stratifiée : mêmes plis pour toutes les expériences, pipeline neuf par pli."""
 
-    - `resample` : sous-échantillonnage appliqué au seul pli d'entraînement ;
-    - AUC d'entraînement mesurée sur un échantillon du pli d'entraînement (coût de calcul),
-      pour comparer à l'AUC de validation (sur-apprentissage).
-    """
-    result = CVResult(oof=np.full(len(y), np.nan))
-    start = time.perf_counter()
-    for train_idx, valid_idx in folds:
-        X_tr, y_tr = X.iloc[train_idx], y.iloc[train_idx]
-        if resample:
-            X_tr, y_tr = undersample(X_tr, y_tr)
-        fitted = fit_pipeline(clone(pipeline), X_tr, y_tr)
+    @staticmethod
+    def make_folds(
+        y: pd.Series, n_splits: int = 5
+    ) -> list[tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]]]:
+        """Plis stratifiés fixés une fois pour toutes : toutes les expériences utilisent les mêmes."""
+        skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=RANDOM_STATE)
+        return list(skf.split(np.zeros(len(y)), y))
 
-        result.oof[valid_idx] = fitted.predict_proba(X.iloc[valid_idx])[:, 1]
-        result.valid_indices.append(np.asarray(valid_idx))
-        result.fold_auc.append(float(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx])))
+    @staticmethod
+    def undersample(
+        X: pd.DataFrame, y: pd.Series, random_state: int = RANDOM_STATE
+    ) -> tuple[pd.DataFrame, pd.Series]:
+        """Sous-échantillonnage aléatoire de la classe majoritaire jusqu'à l'équilibre 1:1.
 
-        # Échantillon tiré par position (et non par étiquette d'index, ambiguë si l'index est
-        # dupliqué) ; même générateur et même graine que DataFrame.sample, donc même tirage
-        positions = np.random.RandomState(RANDOM_STATE).choice(
-            len(X_tr), size=min(train_auc_sample, len(X_tr)), replace=False
+        À n'appeler que sur des données d'entraînement (pli d'entraînement), jamais sur la validation.
+        """
+        rng = np.random.default_rng(random_state)
+        pos = np.flatnonzero(y.to_numpy() == 1)
+        neg = rng.choice(np.flatnonzero(y.to_numpy() == 0), size=len(pos), replace=False)
+        keep = np.sort(np.concatenate([pos, neg]))
+        return X.iloc[keep], y.iloc[keep]
+
+    @staticmethod
+    def standard_error(values: npt.ArrayLike) -> float:
+        """Erreur-type de la moyenne : écart-type corrigé (ddof = 1) divisé par racine de n."""
+        sample = np.asarray(values, dtype=np.float64)
+        if len(sample) < 2:
+            raise ValueError("Une erreur-type demande au moins deux plis")
+        return float(np.std(sample, ddof=1) / np.sqrt(len(sample)))
+
+    @staticmethod
+    def out_of_fold(
+        pipeline: Pipeline,
+        X: pd.DataFrame,
+        y: pd.Series,
+        folds: Folds,
+        resample: bool = False,
+        train_auc_sample: int = DEFAULT_TRAIN_AUC_SAMPLE,
+        business_cost: BusinessCost | None = None,
+    ) -> CVResult:
+        """Validation croisée : un pipeline neuf par pli, prédictions out-of-fold.
+
+        - `resample` : sous-échantillonnage appliqué au seul pli d'entraînement ;
+        - AUC d'entraînement mesurée sur un échantillon du pli d'entraînement (coût de calcul),
+          pour comparer à l'AUC de validation (sur-apprentissage) ;
+        - `business_cost` : coûts qui jugeront le résultat (par défaut, ceux de la configuration).
+        """
+        result = CVResult(
+            oof=np.full(len(y), np.nan),
+            business_cost=BusinessCost() if business_cost is None else business_cost,
         )
-        result.fold_train_auc.append(
-            float(roc_auc_score(y_tr.iloc[positions], fitted.predict_proba(X_tr.iloc[positions])[:, 1]))
-        )
-        if isinstance(fitted[-1], lgb.LGBMClassifier):
-            result.best_iterations.append(int(fitted[-1].best_iteration_))
-    # Des plis qui ne couvrent pas toutes les demandes laisseraient des NaN : le seuil choisi
-    # ensuite sur ces prédictions serait faux sans alerte
-    missing = int(np.isnan(result.oof).sum())
-    if missing:
-        raise ValueError(
-            f"{missing} demande(s) sans prédiction out-of-fold : les plis de validation "
-            "doivent couvrir toutes les lignes"
-        )
-    result.fit_seconds = time.perf_counter() - start
-    return result
+        start = time.perf_counter()
+        for train_idx, valid_idx in folds:
+            X_tr, y_tr = X.iloc[train_idx], y.iloc[train_idx]
+            if resample:
+                X_tr, y_tr = CrossValidation.undersample(X_tr, y_tr)
+            fitted = PipelineFitting.fit(clone(pipeline), X_tr, y_tr)
+
+            result.oof[valid_idx] = fitted.predict_proba(X.iloc[valid_idx])[:, 1]
+            result.valid_indices.append(np.asarray(valid_idx))
+            result.fold_auc.append(float(roc_auc_score(y.iloc[valid_idx], result.oof[valid_idx])))
+
+            # Échantillon tiré par position (et non par étiquette d'index, ambiguë si l'index est
+            # dupliqué) ; même générateur et même graine que DataFrame.sample, donc même tirage
+            positions = np.random.RandomState(RANDOM_STATE).choice(
+                len(X_tr), size=min(train_auc_sample, len(X_tr)), replace=False
+            )
+            result.fold_train_auc.append(
+                float(roc_auc_score(y_tr.iloc[positions], fitted.predict_proba(X_tr.iloc[positions])[:, 1]))
+            )
+            if isinstance(fitted[-1], lgb.LGBMClassifier):
+                result.best_iterations.append(int(fitted[-1].best_iteration_))
+        # Des plis qui ne couvrent pas toutes les demandes laisseraient des NaN : le seuil choisi
+        # ensuite sur ces prédictions serait faux sans alerte
+        missing = int(np.isnan(result.oof).sum())
+        if missing:
+            raise ValueError(
+                f"{missing} demande(s) sans prédiction out-of-fold : les plis de validation "
+                "doivent couvrir toutes les lignes"
+            )
+        result.fit_seconds = time.perf_counter() - start
+        return result
 
 
 @dataclass(frozen=True, eq=False)  # champs tableaux : égalité générée ambiguë, donc désactivée
@@ -478,7 +524,7 @@ class PairedComparison:
 
     @classmethod
     def between(cls, reference: CVResult, variant: CVResult, y: Vector) -> "PairedComparison":
-        """Écarts de la variante par rapport à la référence ; refuse des plis différents."""
+        """Écarts de la variante par rapport à la référence ; refuse des plis ou des coûts différents."""
         same_folds = len(reference.valid_indices) == len(variant.valid_indices) and all(
             np.array_equal(ref, var)
             for ref, var in zip(reference.valid_indices, variant.valid_indices, strict=True)
@@ -486,6 +532,11 @@ class PairedComparison:
         if not same_folds or not reference.valid_indices:
             raise ValueError(
                 "Comparaison appariée impossible : les validations croisées n'ont pas les mêmes plis"
+            )
+        if reference.business_cost != variant.business_cost:
+            raise ValueError(
+                "Comparaison appariée impossible : les validations croisées n'ont pas les mêmes "
+                f"coûts métier ({reference.business_cost} et {variant.business_cost})"
             )
         return cls(
             delta_auc=np.asarray(variant.fold_auc) - np.asarray(reference.fold_auc),
@@ -500,7 +551,7 @@ class PairedComparison:
     @property
     def auc_se(self) -> float:
         """Erreur-type de l'écart d'AUC."""
-        return _standard_error(self.delta_auc)
+        return CrossValidation.standard_error(self.delta_auc)
 
     @property
     def cost_mean(self) -> float:
@@ -510,7 +561,7 @@ class PairedComparison:
     @property
     def cost_se(self) -> float:
         """Erreur-type de l'écart de coût."""
-        return _standard_error(self.delta_cost)
+        return CrossValidation.standard_error(self.delta_cost)
 
     def within_noise(self) -> bool:
         """Vrai si la variante ne dégrade ni l'AUC ni le coût de plus d'une erreur-type."""

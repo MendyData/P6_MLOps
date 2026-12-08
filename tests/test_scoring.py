@@ -12,21 +12,14 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 from src.modeling.predict import CreditScoringModel
-from src.modeling.train import (
-    THRESHOLDS,
-    best_threshold,
-    business_cost,
-    cost_curve,
-    make_preprocessor,
-    trivial_policy_cost,
-)
+from src.modeling.train import THRESHOLDS, BusinessCost, Preprocessing
 
 
 def test_business_cost_counts_fn_and_fp():
     # 1 FN (vrai 1 prédit 0) et 2 FP (vrais 0 prédits 1) -> 10 x 1 + 1 x 2 = 12
     y_true = [1, 1, 0, 0, 0]
     y_pred = [0, 1, 1, 1, 0]
-    cost = business_cost(y_true, y_pred, cost_fn=10, cost_fp=1)
+    cost = BusinessCost(cost_fn=10, cost_fp=1).compute(y_true, y_pred)
     assert (cost["fn"], cost["fp"]) == (1, 2)
     assert cost["cost_total"] == 12
     assert cost["cost_mean"] == pytest.approx(12 / 5)
@@ -37,9 +30,9 @@ def test_cost_curve_matches_business_cost():
     rng = np.random.default_rng(0)
     y_true = rng.integers(0, 2, 500)
     proba = rng.random(500)
-    curve = cost_curve(y_true, proba, thresholds=np.array([0.2, 0.5, 0.8]))
+    curve = BusinessCost().curve(y_true, proba, thresholds=np.array([0.2, 0.5, 0.8]))
     for _, row in curve.iterrows():
-        expected = business_cost(y_true, (proba >= row["threshold"]).astype(int))
+        expected = BusinessCost().compute(y_true, (proba >= row["threshold"]).astype(int))
         assert row["cost_total"] == expected["cost_total"]
 
 
@@ -48,9 +41,9 @@ def test_cost_curve_with_non_default_costs_matches_business_cost():
     rng = np.random.default_rng(2)
     y_true = rng.integers(0, 2, 300)
     proba = rng.random(300)
-    curve = cost_curve(y_true, proba, cost_fn=3, cost_fp=2)
+    curve = BusinessCost(cost_fn=3, cost_fp=2).curve(y_true, proba)
     for _, row in curve.iterrows():
-        expected = business_cost(y_true, (proba >= row["threshold"]).astype(int), cost_fn=3, cost_fp=2)
+        expected = BusinessCost(cost_fn=3, cost_fp=2).compute(y_true, (proba >= row["threshold"]).astype(int))
         assert row["cost_total"] == expected["cost_total"]
         assert row["cost_total"] == 3 * expected["fn"] + 2 * expected["fp"]
 
@@ -61,10 +54,10 @@ def test_cost_curve_matches_business_cost_with_ties_on_full_grid():
     rng = np.random.default_rng(3)
     y_true = rng.integers(0, 2, 1_000)
     proba = np.round(rng.random(1_000), 2)
-    curve = cost_curve(y_true, proba)
+    curve = BusinessCost().curve(y_true, proba)
     assert np.isin(proba, THRESHOLDS).mean() > 0.9  # ex aequo effectivement présents
     for _, row in curve.iterrows():
-        expected = business_cost(y_true, (proba >= row["threshold"]).astype(int))
+        expected = BusinessCost().compute(y_true, (proba >= row["threshold"]).astype(int))
         assert (row["fn"], row["fp"], row["cost_total"]) == (
             expected["fn"],
             expected["fp"],
@@ -81,7 +74,7 @@ def test_thresholds_grid_is_read_only():
 def test_cost_curve_probability_equal_to_threshold_is_refused():
     # Deux probabilités 0,5 : au seuil 0,5 les deux sont refusées (1 FP),
     # au seuil 0,505 les deux sont acceptées (1 FN)
-    curve = cost_curve(np.array([1, 0]), np.array([0.5, 0.5]), thresholds=np.array([0.5, 0.505]))
+    curve = BusinessCost().curve(np.array([1, 0]), np.array([0.5, 0.5]), thresholds=np.array([0.5, 0.505]))
     assert curve[["fn", "fp"]].to_numpy().tolist() == [[0, 1], [1, 0]]
 
 
@@ -92,8 +85,8 @@ def test_best_threshold_follows_cost_ratio():
     # refuser aussi 0,3 (seuil 0,105). FN à 20 : le seuil 0,105 (3 FP = 3) bat 1 FN = 20.
     y_true = np.array([1, 1, 0, 0, 0, 0])
     proba = np.array([0.3, 0.8, 0.1, 0.4, 0.5, 0.6])
-    low_cost_threshold, _ = best_threshold(y_true, proba, cost_fn=2, cost_fp=1)
-    high_cost_threshold, _ = best_threshold(y_true, proba, cost_fn=20, cost_fp=1)
+    low_cost_threshold, _ = BusinessCost(cost_fn=2, cost_fp=1).best_threshold(y_true, proba)
+    high_cost_threshold, _ = BusinessCost(cost_fn=20, cost_fp=1).best_threshold(y_true, proba)
     assert high_cost_threshold < low_cost_threshold
     assert (high_cost_threshold, low_cost_threshold) == pytest.approx((0.105, 0.605))
 
@@ -106,7 +99,7 @@ def scoring_model():
     y = pd.Series([0, 1, 0, 1])
     pipeline = Pipeline(
         [
-            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("pre", Preprocessing.make(scale=False, min_frequency=1)),
             ("model", DummyClassifier(strategy="prior")),
         ]
     ).fit(X, y)
@@ -126,7 +119,7 @@ def test_model_threshold_separates_refusals_from_approvals():
     X = pd.DataFrame({"AMT_CREDIT": [1.0, 2.0, 3.0, 4.0], "NAME_CONTRACT_TYPE": ["Cash"] * 4})
     y = pd.Series([0, 0, 1, 1])
     pipeline = Pipeline(
-        [("pre", make_preprocessor(scale=True, min_frequency=1)), ("model", LogisticRegression())]
+        [("pre", Preprocessing.make(scale=True, min_frequency=1)), ("model", LogisticRegression())]
     ).fit(X, y)
     proba = pipeline.predict_proba(X)[:, 1]
     assert np.all(np.diff(proba) > 0)
@@ -169,7 +162,7 @@ def integer_model() -> tuple[CreditScoringModel, pd.DataFrame]:
     )
     pipeline = Pipeline(
         [
-            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("pre", Preprocessing.make(scale=False, min_frequency=1)),
             ("model", DummyClassifier(strategy="prior")),
         ]
     ).fit(X, pd.Series([0, 1, 0, 1]))
@@ -278,7 +271,7 @@ def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, 
     )
     pipeline = Pipeline(
         [
-            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("pre", Preprocessing.make(scale=False, min_frequency=1)),
             ("model", DummyClassifier(strategy="prior")),
         ]
     ).fit(X, pd.Series([0, 1, 0, 1]))
@@ -374,7 +367,7 @@ def test_model_scores_none_like_nan_with_informative_missing_category() -> None:
     )
     pipeline = Pipeline(
         [
-            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("pre", Preprocessing.make(scale=False, min_frequency=1)),
             ("model", LGBMClassifier(n_estimators=20, num_leaves=7, random_state=0, verbose=-1)),
         ]
     ).fit(X, y)
@@ -393,6 +386,8 @@ def test_model_scores_none_like_nan_with_informative_missing_category() -> None:
 def test_trivial_policy_cost_is_cheapest_of_accept_all_and_refuse_all():
     # 8 % de défauts, FN = 10, FP = 1 : tout accepter coûte 0,8, tout refuser 0,92
     y = np.array([1] * 8 + [0] * 92)
-    assert trivial_policy_cost(y, cost_fn=10, cost_fp=1) == pytest.approx(0.8)
+    assert BusinessCost(cost_fn=10, cost_fp=1).trivial_policy_cost(y) == pytest.approx(0.8)
     # Défauts majoritaires : tout refuser devient la politique la moins coûteuse
-    assert trivial_policy_cost(np.array([1] * 60 + [0] * 40), cost_fn=10, cost_fp=1) == pytest.approx(0.4)
+    assert BusinessCost(cost_fn=10, cost_fp=1).trivial_policy_cost(
+        np.array([1] * 60 + [0] * 40)
+    ) == pytest.approx(0.4)

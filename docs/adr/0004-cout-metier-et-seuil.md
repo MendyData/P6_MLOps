@@ -14,7 +14,7 @@ et documenté avec le modèle.
 - Coût total = `COST_FN` x FN + `COST_FP` x FP, coût moyen = coût total / nombre de demandes
   (`src/modeling/train.py`). `COST_FN` = 10 et `COST_FP` = 1 par défaut, modifiables par variables
   d'environnement ; une valeur non numérique, infinie ou non strictement positive arrête le projet
-  (`read_cost`, `src/config.py`).
+  (`ProjectEnvironment.read_cost`, `src/config.py`).
 - Le seuil est le premier minimum du coût moyen sur les probabilités out-of-fold, parmi les seuils
   de 0,005 à 0,995 au pas de 0,005 ; une probabilité supérieure ou égale au seuil donne la classe 1
   (refus). La grille dépasse la plage 0,1 à 0,9 de l'exemple officiel : avec un rapport de coût de

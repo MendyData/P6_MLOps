@@ -8,6 +8,7 @@ empreinte, afin qu'aucune décision ne soit jamais prise en le regardant.
 Exécution depuis la racine du projet : uv run pytest tests/test_modeling_data.py
 """
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ import pytest
 
 import src.dataset
 from src.config import QUICK_RUN_TRAIN_FRACTION, RANDOM_STATE
-from src.dataset import ModelingDataLoader, file_fingerprint
+from src.dataset import FileFingerprint, ModelingDataLoader
 
 N_DEV = 5_000
 
@@ -54,7 +55,7 @@ def test_quick_run_never_reads_existing_holdout_file(processed_dir: Path) -> Non
 
     assert data.evaluation_name == "substitut_controle"
     # La version identifie le substitut à partir de train.parquet, jamais du holdout
-    assert data.evaluation_version == f"{file_fingerprint(processed_dir / 'train.parquet')}-substitut"
+    assert data.evaluation_version == f"{FileFingerprint.of(processed_dir / 'train.parquet')}-substitut"
     assert holdout_path.read_bytes() == INVALID_PARQUET_BYTES
 
 
@@ -67,7 +68,7 @@ def test_quick_run_neither_reads_nor_hashes_holdout(
     holdout.to_parquet(processed_dir / "holdout.parquet")
     touched: list[Path] = []
     real_read_parquet = pd.read_parquet
-    real_fingerprint = src.dataset.file_fingerprint
+    real_fingerprint = src.dataset.FileFingerprint.of
 
     def spy_read_parquet(path: Path, *args: Any, **kwargs: Any) -> pd.DataFrame:
         """Enregistre le chemin lu puis délègue à la vraie lecture."""
@@ -80,7 +81,7 @@ def test_quick_run_neither_reads_nor_hashes_holdout(
         return real_fingerprint(path)
 
     monkeypatch.setattr(src.dataset.pd, "read_parquet", spy_read_parquet)
-    monkeypatch.setattr(src.dataset, "file_fingerprint", spy_fingerprint)
+    monkeypatch.setattr(src.dataset.FileFingerprint, "of", staticmethod(spy_fingerprint))
 
     ModelingDataLoader(processed_dir, quick_run=True).load()
 
@@ -123,7 +124,7 @@ def test_full_run_reads_holdout(processed_dir: Path):
     holdout.to_parquet(processed_dir / "holdout.parquet")
     data = ModelingDataLoader(processed_dir, quick_run=False).load()
     assert data.evaluation_name == "holdout"
-    assert data.evaluation_version == file_fingerprint(processed_dir / "holdout.parquet")
+    assert data.evaluation_version == FileFingerprint.of(processed_dir / "holdout.parquet")
     pd.testing.assert_frame_equal(data.evaluation, holdout)
     assert len(data.train) == N_DEV
 
@@ -138,3 +139,12 @@ def test_full_run_refuses_overlap_between_train_and_holdout(processed_dir: Path)
     pd.read_parquet(processed_dir / "train.parquet").head(10).to_parquet(processed_dir / "holdout.parquet")
     with pytest.raises(ValueError, match="communes"):
         ModelingDataLoader(processed_dir, quick_run=False).load()
+
+
+def test_empreinte_par_blocs_identique_au_hachage_complet(tmp_path: Path) -> None:
+    """Lue par blocs, l'empreinte reste celle du fichier entier : les versions déjà enregistrées
+    dans MLflow (data_version) restent comparables."""
+    path = tmp_path / "donnees.bin"
+    content = bytes(range(256)) * (3 * FileFingerprint.CHUNK_BYTES // 256 + 7)
+    path.write_bytes(content)
+    assert FileFingerprint.of(path) == hashlib.sha256(content).hexdigest()[:12]

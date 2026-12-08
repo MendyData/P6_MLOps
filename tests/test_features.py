@@ -9,17 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.features import (
-    HISTORY_TABLES,
-    _check_request_count,
-    application_features,
-    build_features,
-    bureau_features,
-    credit_card_features,
-    installments_features,
-    pos_cash_features,
-    previous_features,
-)
+from src.features import HISTORY_TABLES, FeatureBuilder, TableFeatures
 
 
 def test_pos_cash_une_ligne_par_client() -> None:
@@ -33,7 +23,7 @@ def test_pos_cash_une_ligne_par_client() -> None:
             "CNT_INSTALMENT_FUTURE": [6, 5, 3, 1],
         }
     )
-    agg = pos_cash_features(pos)
+    agg = TableFeatures.pos_cash(pos)
     assert agg.index.is_unique and set(agg.index) == {1, 2}
     assert agg.loc[1, "POS_MONTHS_COUNT"] == 3
     assert agg.loc[1, "POS_LATE_SHARE"] == pytest.approx(1 / 3)
@@ -52,7 +42,7 @@ def test_carte_plafond_nul_sans_ratio() -> None:
             "AMT_CREDIT_LIMIT_ACTUAL": [1000.0, 0.0],
         }
     )
-    agg = credit_card_features(cards)
+    agg = TableFeatures.credit_card(cards)
     assert agg.loc[1, "CC_MONTHS_COUNT"] == 2
     assert agg.loc[1, "CC_UTILISATION_MEAN"] == pytest.approx(0.5)
     assert agg.loc[1, "CC_LIMIT_MAX"] == 1000.0
@@ -93,7 +83,7 @@ def test_bureau_exclut_les_mises_a_jour_posterieures_a_la_demande() -> None:
             "STATUS": ["0", "2", "5", "C"],
         }
     )
-    agg = bureau_features(bureau, balance)
+    agg = TableFeatures.bureau(bureau, balance)
     assert agg.index.is_unique and set(agg.index) == {1, 2}
     assert agg.loc[1, "BUREAU_COUNT"] == 1  # le crédit 101, postérieur, est exclu
     assert agg.loc[1, "BUREAU_HAS_CAR"] == 0
@@ -104,7 +94,7 @@ def test_bureau_exclut_les_mises_a_jour_posterieures_a_la_demande() -> None:
 
 def test_application_nettoie_les_codes_speciaux_et_calcule_les_ratios(raw_dir: Path) -> None:
     """Code 365243, valeurs « inconnu » déguisées et ratios métier ; une ligne par demande."""
-    app = application_features(pd.read_csv(raw_dir / "application_train.csv"))
+    app = TableFeatures.application(pd.read_csv(raw_dir / "application_train.csv"))
     assert app.index.is_unique and list(app.index) == [1, 2, 3]
     assert np.isnan(app.loc[2, "DAYS_EMPLOYED"]) and app.loc[2, "DAYS_EMPLOYED_ANOM"] == 1
     assert pd.isna(app.loc[3, "CODE_GENDER"]) and pd.isna(app.loc[2, "NAME_FAMILY_STATUS"])
@@ -117,13 +107,13 @@ def test_aucune_variable_construite_a_partir_de_target(raw_dir: Path) -> None:
     """Les variables ne changent pas si TARGET change : aucune ne dépend de la cible."""
     train = pd.read_csv(raw_dir / "application_train.csv")
     flipped = train.assign(TARGET=1 - train["TARGET"])
-    original = application_features(train).drop(columns="TARGET")
-    pd.testing.assert_frame_equal(original, application_features(flipped).drop(columns="TARGET"))
+    original = TableFeatures.application(train).drop(columns="TARGET")
+    pd.testing.assert_frame_equal(original, TableFeatures.application(flipped).drop(columns="TARGET"))
 
 
 def test_previous_une_ligne_par_client_et_chronologie(raw_dir: Path) -> None:
     """Parts acceptées et refusées, demande la plus récente, motif du dernier refus."""
-    agg = previous_features(pd.read_csv(raw_dir / "previous_application.csv"))
+    agg = TableFeatures.previous(pd.read_csv(raw_dir / "previous_application.csv"))
     assert agg.index.is_unique and set(agg.index) == {1, 2, 99}
     assert agg.loc[1, "PREV_COUNT"] == 2
     assert agg.loc[1, "PREV_REFUSED_SHARE"] == pytest.approx(0.5)
@@ -135,15 +125,15 @@ def test_previous_une_ligne_par_client_et_chronologie(raw_dir: Path) -> None:
 
 def test_installments_agrege_les_paiements_par_echeance(raw_dir: Path) -> None:
     """Deux paiements partiels d'une même échéance forment une échéance payée en retard."""
-    agg = installments_features(pd.read_csv(raw_dir / "installments_payments.csv"))
+    agg = TableFeatures.installments(pd.read_csv(raw_dir / "installments_payments.csv"))
     assert agg.index.is_unique
     assert agg.loc[1, "INST_COUNT"] == 2  # 2 échéances, pas 3 lignes de paiement
     assert agg.loc[2, "INST_UNPAID_COUNT"] == 1
 
 
-def test_build_features_une_ligne_par_demande_sans_fuite(raw_dir: Path) -> None:
+def test_construction_une_ligne_par_demande_sans_fuite(raw_dir: Path) -> None:
     """Jointures sans duplication ni perte ; TARGET seulement dans train ; historiques absents à 0."""
-    train, test = build_features(raw_dir)
+    train, test = FeatureBuilder(raw_dir).build()
     assert list(train.index) == [1, 2, 3] and list(test.index) == [4]
     assert train.index.is_unique and test.index.is_unique
     assert 99 not in train.index and 99 not in test.index  # historique sans demande ignoré
@@ -159,36 +149,38 @@ def test_build_features_une_ligne_par_demande_sans_fuite(raw_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 # Contrôles de cardinalité : exceptions explicites, maintenues sous python -O
 # ---------------------------------------------------------------------------
-def test_build_features_refuse_un_doublon_dans_application_train(raw_dir: Path) -> None:
+def test_construction_refuse_un_doublon_dans_application_train(raw_dir: Path) -> None:
     """Un SK_ID_CURR en double dans train arrête la construction avec un message clair."""
     train = pd.read_csv(raw_dir / "application_train.csv")
     pd.concat([train, train.iloc[[0]]]).to_csv(raw_dir / "application_train.csv", index=False)
     with pytest.raises(ValueError, match=r"SK_ID_CURR en double.*\[1\]"):
-        build_features(raw_dir)
+        FeatureBuilder(raw_dir).build()
 
 
-def test_build_features_refuse_une_demande_commune_a_train_et_test(raw_dir: Path) -> None:
+def test_construction_refuse_une_demande_commune_a_train_et_test(raw_dir: Path) -> None:
     """Une demande présente dans train et dans test serait comptée deux fois : refus."""
     test = pd.read_csv(raw_dir / "application_test.csv")
     test.assign(SK_ID_CURR=2).to_csv(raw_dir / "application_test.csv", index=False)
     with pytest.raises(ValueError, match=r"SK_ID_CURR en double.*\[2\]"):
-        build_features(raw_dir)
+        FeatureBuilder(raw_dir).build()
 
 
-def test_build_features_refuse_une_cible_manquante_dans_train(raw_dir: Path) -> None:
+def test_construction_refuse_une_cible_manquante_dans_train(raw_dir: Path) -> None:
     """Une demande de train sans TARGET basculerait dans test : la séparation est refusée."""
     train = pd.read_csv(raw_dir / "application_train.csv")
     train.assign(TARGET=[0.0, np.nan, 0.0]).to_csv(raw_dir / "application_train.csv", index=False)
     with pytest.raises(ValueError, match="TARGET"):
-        build_features(raw_dir)
+        FeatureBuilder(raw_dir).build()
 
 
 def test_controle_du_nombre_de_demandes_apres_jointure() -> None:
     """Le contrôle de cardinalité signale l'étape fautive et les effectifs observés."""
     data = pd.DataFrame({"A": [1, 2, 3]})
-    _check_request_count(data, expected=3, step="jointure")  # effectif conforme : aucune erreur
+    FeatureBuilder._check_request_count(
+        data, expected=3, step="jointure"
+    )  # effectif conforme : aucune erreur
     with pytest.raises(ValueError, match=r"jointure.*3 demandes au lieu de 2"):
-        _check_request_count(data, expected=2, step="jointure")
+        FeatureBuilder._check_request_count(data, expected=2, step="jointure")
 
 
 # ---------------------------------------------------------------------------
@@ -207,12 +199,12 @@ HISTORY_FILES = {
 def _aggregate(file_name: str, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """Applique à ``tables`` la fonction d'agrégation du fichier ``file_name``."""
     if file_name == "bureau.csv":
-        return bureau_features(tables["bureau.csv"], tables["bureau_balance.csv"])
+        return TableFeatures.bureau(tables["bureau.csv"], tables["bureau_balance.csv"])
     builders = {
-        "previous_application.csv": previous_features,
-        "installments_payments.csv": installments_features,
-        "POS_CASH_balance.csv": pos_cash_features,
-        "credit_card_balance.csv": credit_card_features,
+        "previous_application.csv": TableFeatures.previous,
+        "installments_payments.csv": TableFeatures.installments,
+        "POS_CASH_balance.csv": TableFeatures.pos_cash,
+        "credit_card_balance.csv": TableFeatures.credit_card,
     }
     return builders[file_name](tables[file_name])
 
@@ -242,15 +234,13 @@ def _rewrite_history(raw_dir: Path, file_name: str, transform: str) -> None:
 
 @pytest.mark.parametrize("transform", ["vide", "absents"])
 @pytest.mark.parametrize("file_name", list(HISTORY_FILES))
-def test_build_features_historique_vide_ou_sans_demande(
-    raw_dir: Path, file_name: str, transform: str
-) -> None:
+def test_construction_historique_vide_ou_sans_demande(raw_dir: Path, file_name: str, transform: str) -> None:
     """Table vide, ou dont toutes les lignes visent des clients sans demande : aucune ligne
     créée ni perdue, schéma inchangé, indicateur de présence et compteurs à 0."""
-    reference_train, reference_test = build_features(raw_dir)
+    reference_train, reference_test = FeatureBuilder(raw_dir).build()
     _rewrite_history(raw_dir, file_name, transform)
 
-    train, test = build_features(raw_dir)
+    train, test = FeatureBuilder(raw_dir).build()
 
     assert list(train.index) == [1, 2, 3] and list(test.index) == [4]
     assert list(train.columns) == list(reference_train.columns)
@@ -266,10 +256,10 @@ def test_build_features_historique_vide_ou_sans_demande(
     pd.testing.assert_series_equal(train[f"HAS_{other}_HISTORY"], reference_train[f"HAS_{other}_HISTORY"])
 
 
-def test_build_features_client_sans_aucun_historique(raw_dir: Path) -> None:
+def test_construction_client_sans_aucun_historique(raw_dir: Path) -> None:
     """Client 3, absent de toutes les tables d'historique : indicateurs et compteurs à 0,
     parts et ratios manquants (non définis), jamais remplacés par 0."""
-    train, _ = build_features(raw_dir)
+    train, _ = FeatureBuilder(raw_dir).build()
     client = train.loc[3]
     for family, count_cols in HISTORY_TABLES.items():
         assert client[f"HAS_{family}_HISTORY"] == 0

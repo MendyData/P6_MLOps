@@ -2,9 +2,9 @@
 
 Depuis un notebook :
 
-    from src.dataset import download_data, split_holdout
-    path = download_data()
-    dev_ids, holdout_ids = split_holdout(app_train["SK_ID_CURR"], app_train["TARGET"])
+    from src.dataset import HoldoutSplitter, KaggleDownloader
+    path = KaggleDownloader().download()
+    dev_ids, holdout_ids = HoldoutSplitter().split(app_train["SK_ID_CURR"], app_train["TARGET"])
     data = ModelingDataLoader(PROCESSED_DATA_DIR, quick_run=False).load()
 
 Depuis le terminal, à la racine du projet :
@@ -13,7 +13,8 @@ Depuis le terminal, à la racine du projet :
 """
 
 import hashlib
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import kagglehub
@@ -26,66 +27,106 @@ from src.config import (
     COMPETITION,
     COMPETITION_DIR,
     HOLDOUT_SIZE,
+    PROJECT_ENVIRONMENT,
     QUICK_RUN_TRAIN_FRACTION,
     RANDOM_STATE,
     RAW_DATA_DIR,
-    setup_kaggle_auth,
 )
 
 
-def download_data(force: bool = False) -> Path:
-    """Télécharge les fichiers de la compétition et les place dans data/raw/.
+@dataclass(frozen=True)
+class KaggleDownloader:
+    """Téléchargement des fichiers de la compétition Kaggle dans data/raw/.
 
-    Les notebooks et src/features.py lisent les CSV directement dans data/raw/.
-    kagglehub refusant d'écrire dans un dossier non vide (data/raw contient .gitkeep),
-    le téléchargement se fait dans data/raw/<compétition>/, puis les CSV sont déplacés
-    dans data/raw/. Si les fichiers sont déjà présents, rien n'est retéléchargé, sauf
-    avec ``force=True``.
+    Les dossiers et la fonction d'authentification sont des paramètres : les tests les dirigent
+    vers des dossiers temporaires, sans lire aucun identifiant.
+
+    La fonction d'authentification par défaut est liée, dès l'import du module, à
+    l'environnement de la session (PROJECT_ENVIRONMENT) ; pour en utiliser un autre, la passer
+    explicitement. Elle est exclue de la représentation textuelle : une méthode liée affiche
+    son objet, donc ici tout l'environnement et ses secrets.
     """
-    if not force and (RAW_DATA_DIR / "application_train.csv").exists():
-        return RAW_DATA_DIR
 
-    setup_kaggle_auth()
-    COMPETITION_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        path = kagglehub.competition_download(
-            COMPETITION,
-            output_dir=str(COMPETITION_DIR),
-            force_download=force,
+    raw_dir: Path = RAW_DATA_DIR
+    competition_dir: Path = COMPETITION_DIR
+    authenticate: Callable[[], None] = field(default=PROJECT_ENVIRONMENT.setup_kaggle_auth, repr=False)
+
+    def download(self, force: bool = False) -> Path:
+        """Télécharge les fichiers de la compétition et les place dans data/raw/.
+
+        Les notebooks et src/features.py lisent les CSV directement dans data/raw/.
+        kagglehub refusant d'écrire dans un dossier non vide (data/raw contient .gitkeep),
+        le téléchargement se fait dans data/raw/<compétition>/, puis les CSV sont déplacés
+        dans data/raw/. Si les fichiers sont déjà présents, rien n'est retéléchargé, sauf
+        avec ``force=True``.
+        """
+        if not force and (self.raw_dir / "application_train.csv").exists():
+            return self.raw_dir
+
+        self.authenticate()
+        self.competition_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            path = kagglehub.competition_download(
+                COMPETITION,
+                output_dir=str(self.competition_dir),
+                force_download=force,
+            )
+        except KaggleApiHTTPError as e:
+            if e.response is not None and e.response.status_code == 403:
+                raise PermissionError(
+                    "Kaggle refuse l'accès (403) : acceptez d'abord le règlement de la "
+                    f"compétition sur https://www.kaggle.com/competitions/{COMPETITION}/rules "
+                    "(connectée avec le bon compte, téléphone vérifié)."
+                ) from None
+            raise
+
+        for csv in Path(path).glob("*.csv"):
+            csv.replace(self.raw_dir / csv.name)
+        return self.raw_dir
+
+
+@dataclass(frozen=True)
+class HoldoutSplitter:
+    """Séparation des demandes de application_train en développement et holdout."""
+
+    test_size: float = HOLDOUT_SIZE
+    random_state: int = RANDOM_STATE
+
+    def split(self, ids: pd.Series, target: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+        """Sépare les demandes en développement (80 %) et holdout (20 %).
+
+        Séparation stratifiée sur TARGET, graine RANDOM_STATE : le résultat ne dépend que des
+        identifiants, de la cible et de leur ordre (celui du fichier brut). Le notebook 01
+        l'appelle avant toute analyse, le notebook 02 avant tout calcul utilisant la cible :
+        les deux voient exactement le même holdout, et aucune décision n'est prise sur lui.
+
+        Renvoie les identifiants SK_ID_CURR (triés) de chaque partie.
+        """
+        dev_ids, holdout_ids = train_test_split(
+            np.asarray(ids),
+            test_size=self.test_size,
+            stratify=np.asarray(target),
+            random_state=self.random_state,
         )
-    except KaggleApiHTTPError as e:
-        if e.response is not None and e.response.status_code == 403:
-            raise PermissionError(
-                "Kaggle refuse l'accès (403) : acceptez d'abord le règlement de la "
-                f"compétition sur https://www.kaggle.com/competitions/{COMPETITION}/rules "
-                "(connectée avec le bon compte, téléphone vérifié)."
-            ) from None
-        raise
-
-    for csv in Path(path).glob("*.csv"):
-        csv.replace(RAW_DATA_DIR / csv.name)
-    return RAW_DATA_DIR
+        return np.sort(dev_ids), np.sort(holdout_ids)
 
 
-def split_holdout(ids: pd.Series, target: pd.Series) -> tuple[np.ndarray, np.ndarray]:
-    """Sépare les demandes de application_train en développement (80 %) et holdout (20 %).
+class FileFingerprint:
+    """Empreinte SHA-256 courte d'un fichier de données, qui identifie sa version dans MLflow."""
 
-    Séparation stratifiée sur TARGET, graine RANDOM_STATE : le résultat ne dépend que des
-    identifiants, de la cible et de leur ordre (celui du fichier brut). Le notebook 01
-    l'appelle avant toute analyse, le notebook 02 avant tout calcul utilisant la cible :
-    les deux voient exactement le même holdout, et aucune décision n'est prise sur lui.
+    # Longueur gardée : 12 caractères hexadécimaux, ceux des versions déjà enregistrées
+    LENGTH = 12
+    # Taille des blocs lus : le fichier n'est jamais chargé entièrement en mémoire
+    CHUNK_BYTES = 1 << 20
 
-    Renvoie les identifiants SK_ID_CURR (triés) de chaque partie.
-    """
-    dev_ids, holdout_ids = train_test_split(
-        np.asarray(ids), test_size=HOLDOUT_SIZE, stratify=np.asarray(target), random_state=RANDOM_STATE
-    )
-    return np.sort(dev_ids), np.sort(holdout_ids)
-
-
-def file_fingerprint(path: Path) -> str:
-    """Empreinte SHA-256 (12 premiers caractères) d'un fichier de données."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    @staticmethod
+    def of(path: Path) -> str:
+        """Empreinte du fichier, lue par blocs ; identique à celle du fichier lu d'un seul tenant."""
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(FileFingerprint.CHUNK_BYTES):
+                digest.update(chunk)
+        return digest.hexdigest()[: FileFingerprint.LENGTH]
 
 
 @dataclass(frozen=True)
@@ -125,6 +166,10 @@ class ModelingDataLoader:
         train_fraction: float = QUICK_RUN_TRAIN_FRACTION,
         random_state: int = RANDOM_STATE,
     ) -> None:
+        """Retient le dossier des parquet, le mode d'exécution et l'échantillonnage du contrôle.
+
+        train_fraction et random_state ne servent qu'en mode de contrôle (quick_run=True).
+        """
         self.processed_dir = processed_dir
         self.quick_run = quick_run
         self.train_fraction = train_fraction
@@ -135,7 +180,7 @@ class ModelingDataLoader:
         train_path = self.processed_dir / "train.parquet"
         development = pd.read_parquet(train_path)
         if self.quick_run:
-            return self._quick_run_data(development, file_fingerprint(train_path))
+            return self._quick_run_data(development, FileFingerprint.of(train_path))
         holdout_path = self.processed_dir / "holdout.parquet"
         if not holdout_path.exists():
             raise FileNotFoundError(f"Fichier du holdout introuvable : {holdout_path}")
@@ -151,7 +196,7 @@ class ModelingDataLoader:
             train=development,
             evaluation=holdout,
             evaluation_name="holdout",
-            evaluation_version=file_fingerprint(holdout_path),
+            evaluation_version=FileFingerprint.of(holdout_path),
         )
 
     def _quick_run_data(self, development: pd.DataFrame, train_version: str) -> ModelingData:
@@ -174,4 +219,4 @@ class ModelingDataLoader:
 
 
 if __name__ == "__main__":
-    print(download_data())
+    print(KaggleDownloader().download())

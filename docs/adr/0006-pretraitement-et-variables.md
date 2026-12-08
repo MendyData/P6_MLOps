@@ -17,7 +17,7 @@ d'entraînement.
   statuts d'échéance, compteurs à 0 et indicateurs `HAS_*` pour les clients sans historique), puis
   jointe à gauche avec contrôle de cardinalité (`validate="one_to_one"`). Les hypothèses et
   décisions de chaque table sont consignées dans des fiches de décision (notebooks 01 et 02).
-- **Prétraitement** (`make_preprocessor`, `src/modeling/train.py`), dans le pipeline, donc ajusté
+- **Prétraitement** (`Preprocessing.make`, `src/modeling/train.py`), dans le pipeline, donc ajusté
   pli par pli : pour les arbres, variables numériques laissées telles quelles (valeurs manquantes
   gérées par le modèle) ; pour les modèles linéaires et le MLP, médiane, indicateur de manquant et
   standardisation ; variables qualitatives imputées « Manquant » puis encodées en one-hot

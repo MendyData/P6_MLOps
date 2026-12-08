@@ -8,7 +8,8 @@ Importer ce module depuis n'importe où (notebook, script) donne les mêmes chem
 import json
 import math
 import os
-from collections.abc import Mapping, MutableMapping
+from collections.abc import MutableMapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -37,21 +38,84 @@ SERVER_ONLY_VARIABLES = frozenset({BACKEND_URI_VARIABLE})
 ENV_FILE = PROJ_ROOT / ".env"
 
 
-def load_project_env(env_file: Path, environ: MutableMapping[str, str]) -> None:
-    """Charge le fichier .env dans ``environ``, sauf les variables réservées au serveur.
+@dataclass(frozen=True, eq=False)
+class ProjectEnvironment:
+    """Variables d'environnement du projet : fichier .env, coûts métier, URI de suivi, Kaggle.
 
-    Une variable déjà définie n'est pas écrasée (comportement par défaut de python-dotenv) ;
-    un fichier absent, cas de l'intégration continue, n'est pas une erreur.
+    L'environnement est reçu en paramètre : les tests passent un simple dictionnaire et ne
+    dépendent ni du .env du projet ni des variables de la session.
+
+    L'environnement porte des secrets (jeton Kaggle, mot de passe de l'URI de suivi) : il est
+    exclu de la représentation textuelle, qui apparaît dans les traces d'erreur et les sorties
+    de notebook. L'égalité est celle de l'identité (eq=False), ce qui garde l'objet hachable
+    alors qu'il porte un dictionnaire modifiable.
     """
-    if not env_file.exists():
-        return
-    for name, value in dotenv_values(env_file).items():
-        if name in SERVER_ONLY_VARIABLES or value is None:
-            continue
-        environ.setdefault(name, value)
+
+    environ: MutableMapping[str, str] = field(repr=False)
+
+    def load_env_file(self, env_file: Path) -> None:
+        """Charge le fichier .env dans l'environnement, sauf les variables réservées au serveur.
+
+        Une variable déjà définie n'est pas écrasée (comportement par défaut de python-dotenv) ;
+        un fichier absent, cas de l'intégration continue, n'est pas une erreur.
+        """
+        if not env_file.exists():
+            return
+        for name, value in dotenv_values(env_file).items():
+            if name in SERVER_ONLY_VARIABLES or value is None:
+                continue
+            self.environ.setdefault(name, value)
+
+    def read_cost(self, name: str, default: float) -> float:
+        """Coût métier lu dans l'environnement : un nombre fini strictement positif.
+
+        Une valeur invalide arrête le projet avec un message explicite, au lieu de fausser en
+        silence tous les coûts, seuils et comparaisons de modèles.
+        """
+        raw = self.environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f"{name} doit être un nombre (valeur lue : {raw!r})") from None
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} doit être un nombre fini strictement positif (valeur lue : {raw!r})")
+        return value
+
+    def tracking_uri(self) -> str:
+        """Renvoie l'URI du serveur de suivi MLflow.
+
+        ``MLFLOW_TRACKING_URI`` (environnement ou .env) l'emporte, par exemple en intégration
+        continue ; une valeur vide ou absente donne le serveur local par défaut.
+        """
+        configured = self.environ.get("MLFLOW_TRACKING_URI", "").strip()
+        return configured or DEFAULT_MLFLOW_TRACKING_URI
+
+    def setup_kaggle_auth(self) -> None:
+        """Rend le token Kaggle disponible pour kagglehub.
+
+        Les nouveaux tokens Kaggle (préfixe ``KGAT_``) doivent être fournis via
+        ``KAGGLE_API_TOKEN``. Placés dans le champ ``key`` de ``~/.kaggle/kaggle.json``,
+        ils sont envoyés comme une ancienne clé et Kaggle répond 401.
+
+        Ordre de recherche : ``KAGGLE_API_TOKEN`` (environnement ou .env), puis le
+        champ ``key`` de ``~/.kaggle/kaggle.json`` s'il s'agit d'un token ``KGAT_``.
+        """
+        if self.environ.get("KAGGLE_API_TOKEN"):
+            return
+        kaggle_json = Path.home() / ".kaggle" / "kaggle.json"
+        if kaggle_json.exists():
+            key = json.loads(kaggle_json.read_text(encoding="utf-8")).get("key", "")
+            if key.startswith("KGAT_"):
+                self.environ["KAGGLE_API_TOKEN"] = key
 
 
-load_project_env(ENV_FILE, os.environ)
+# Environnement de la session : seule instance utilisée par le projet hors des tests
+PROJECT_ENVIRONMENT = ProjectEnvironment(os.environ)
+
+
+PROJECT_ENVIRONMENT.load_env_file(ENV_FILE)
 
 # --- Modélisation ---------------------------------------------------------
 RANDOM_STATE = 42  # graine unique : séparation holdout, plis, modèles
@@ -59,27 +123,9 @@ HOLDOUT_SIZE = 0.2  # part de application_train mise de côté pour l'évaluatio
 QUICK_RUN_TRAIN_FRACTION = 0.2  # part du développement utilisée par l'exécution de contrôle
 
 
-def read_cost(environ: Mapping[str, str], name: str, default: float) -> float:
-    """Coût métier lu dans l'environnement : un nombre fini strictement positif.
-
-    Une valeur invalide arrête le projet avec un message explicite, au lieu de fausser en
-    silence tous les coûts, seuils et comparaisons de modèles.
-    """
-    raw = environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        raise ValueError(f"{name} doit être un nombre (valeur lue : {raw!r})") from None
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} doit être un nombre fini strictement positif (valeur lue : {raw!r})")
-    return value
-
-
 # Coûts métier des erreurs, modifiables par variable d'environnement sans toucher au code
-COST_FN = read_cost(os.environ, "COST_FN", 10.0)  # client en difficulté accepté (perte en capital)
-COST_FP = read_cost(os.environ, "COST_FP", 1.0)  # bon client refusé (marge perdue)
+COST_FN = PROJECT_ENVIRONMENT.read_cost("COST_FN", 10.0)  # client en difficulté accepté (perte en capital)
+COST_FP = PROJECT_ENVIRONMENT.read_cost("COST_FP", 1.0)  # bon client refusé (marge perdue)
 
 # ROC-AUC du premier du challenge Kaggle : au-delà, suspecter une fuite ou un surapprentissage
 AUC_SUSPICION_THRESHOLD = 0.82
@@ -103,39 +149,9 @@ DEFAULT_MLFLOW_TRACKING_URI = "http://127.0.0.1:5000"
 MLFLOW_ARTIFACTS_DIR = PROJ_ROOT / "mlartifacts"
 
 
-def resolve_tracking_uri(environ: Mapping[str, str]) -> str:
-    """Renvoie l'URI du serveur de suivi MLflow.
-
-    ``MLFLOW_TRACKING_URI`` (environnement ou .env) l'emporte, par exemple en intégration
-    continue ; une valeur vide ou absente donne le serveur local par défaut.
-    """
-    configured = environ.get("MLFLOW_TRACKING_URI", "").strip()
-    return configured or DEFAULT_MLFLOW_TRACKING_URI
-
-
-MLFLOW_TRACKING_URI = resolve_tracking_uri(os.environ)
+MLFLOW_TRACKING_URI = PROJECT_ENVIRONMENT.tracking_uri()
 # MLflow imprime un lien vers l'UI à la fin de chaque run : bruit répété dans les sorties des
 # notebooks, les runs se retrouvent dans l'UI. Une valeur déjà définie est respectée.
 os.environ.setdefault("MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT", "true")
 MLFLOW_EXPERIMENT = "home-credit-scoring"
 REGISTERED_MODEL_NAME = "home-credit-scoring"
-
-
-def setup_kaggle_auth() -> None:
-    """Rend le token Kaggle disponible pour kagglehub.
-
-    Les nouveaux tokens Kaggle (préfixe ``KGAT_``) doivent être fournis via
-    ``KAGGLE_API_TOKEN``. Placés dans le champ ``key`` de ``~/.kaggle/kaggle.json``,
-    ils sont envoyés comme une ancienne clé et Kaggle répond 401.
-
-    Ordre de recherche : ``KAGGLE_API_TOKEN`` (environnement ou .env), puis le
-    champ ``key`` de ``~/.kaggle/kaggle.json`` s'il s'agit d'un token ``KGAT_``.
-    """
-    if os.getenv("KAGGLE_API_TOKEN"):
-        return
-
-    kaggle_json = Path.home() / ".kaggle" / "kaggle.json"
-    if kaggle_json.exists():
-        key = json.loads(kaggle_json.read_text(encoding="utf-8")).get("key", "")
-        if key.startswith("KGAT_"):
-            os.environ["KAGGLE_API_TOKEN"] = key

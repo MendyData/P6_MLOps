@@ -257,56 +257,60 @@ class NotebookPrivacy:
         return redacted, positions
 
 
-def _write(path: Path, notebook: NotebookDict) -> None:
-    """Écrit le notebook en conservant ses fins de ligne d'origine, de façon atomique.
+class PrivacyCli:
+    """Interface en ligne de commande : contrôle (--check) ou retrait (--redact), écriture atomique."""
 
-    Le contenu est écrit dans un fichier temporaire du même dossier (même volume), puis
-    substitué à l'original par ``os.replace`` : une interruption ne laisse jamais un notebook
-    tronqué. En cas d'erreur, le temporaire est supprimé et l'exception propagée.
-    """
-    crlf = b"\r\n" in path.read_bytes()[:4000]
-    text = nbformat.writes(nbformat.from_dict(notebook))
-    if not text.endswith("\n"):
-        text += "\n"
-    content = (text.replace("\n", "\r\n") if crlf else text).encode("utf-8")
-    descriptor, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    @staticmethod
+    def _write(path: Path, notebook: NotebookDict) -> None:
+        """Écrit le notebook en conservant ses fins de ligne d'origine, de façon atomique.
 
+        Le contenu est écrit dans un fichier temporaire du même dossier (même volume), puis
+        substitué à l'original par ``os.replace`` : une interruption ne laisse jamais un notebook
+        tronqué. En cas d'erreur, le temporaire est supprimé et l'exception propagée.
+        """
+        crlf = b"\r\n" in path.read_bytes()[:4000]
+        text = nbformat.writes(nbformat.from_dict(notebook))
+        if not text.endswith("\n"):
+            text += "\n"
+        content = (text.replace("\n", "\r\n") if crlf else text).encode("utf-8")
+        descriptor, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
-def main(argv: list[str] | None = None) -> int:
-    """Contrôle (--check) ou retrait (--redact) sur une liste de notebooks."""
-    parser = argparse.ArgumentParser(prog="python scripts/notebook_privacy.py", description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--check", action="store_true", help="échoue si des données individuelles restent")
-    mode.add_argument("--redact", action="store_true", help="retire ces sorties, en place")
-    parser.add_argument("paths", nargs="+", type=Path)
-    args = parser.parse_args(argv)
+    @staticmethod
+    def main(argv: list[str] | None = None) -> int:
+        """Contrôle (--check) ou retrait (--redact) sur une liste de notebooks."""
+        parser = argparse.ArgumentParser(prog="python scripts/notebook_privacy.py", description=__doc__)
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--check", action="store_true", help="échoue si des données individuelles restent")
+        mode.add_argument("--redact", action="store_true", help="retire ces sorties, en place")
+        parser.add_argument("paths", nargs="+", type=Path)
+        args = parser.parse_args(argv)
 
-    found = False
-    for path in args.paths:
-        notebook = nbformat.read(path, as_version=4)
-        if args.check:
-            positions = sorted(
-                set(NotebookPrivacy.individual_cells(notebook))
-                | set(NotebookPrivacy.cells_with_local_paths(notebook))
-            )
-        else:
-            redacted, positions = NotebookPrivacy.redact(notebook)
+        found = False
+        for path in args.paths:
+            notebook = nbformat.read(path, as_version=4)
+            if args.check:
+                positions = sorted(
+                    set(NotebookPrivacy.individual_cells(notebook))
+                    | set(NotebookPrivacy.cells_with_local_paths(notebook))
+                )
+            else:
+                redacted, positions = NotebookPrivacy.redact(notebook)
+                if positions:
+                    PrivacyCli._write(path, redacted)
             if positions:
-                _write(path, redacted)
-        if positions:
-            found = True
-            action = "à retirer" if args.check else "retirées"
-            print(f"{path} : sorties {action}, cellules {positions}")
-    return 1 if args.check and found else 0
+                found = True
+                action = "à retirer" if args.check else "retirées"
+                print(f"{path} : sorties {action}, cellules {positions}")
+        return 1 if args.check and found else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(PrivacyCli.main())

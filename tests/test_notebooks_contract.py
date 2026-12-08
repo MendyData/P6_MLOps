@@ -13,17 +13,17 @@ Il est repéré par les noms ``holdout``, ``y_holdout``, ``X_holdout`` et par l'
 
 Règles du notebook 03 (modélisation) :
 - R1 : le jeu d'évaluation n'apparaît qu'après la fixation de ``BEST_PARAMS`` et du seuil ;
-- R2 : ``THRESHOLD`` est affecté une seule fois, par ``best_threshold(...)`` appliqué à des
+- R2 : ``THRESHOLD`` est affecté une seule fois, par ``BusinessCost().best_threshold(...)`` appliqué à des
   prédictions out-of-fold (attribut ``.oof``) ;
 - R3 : ``best_threshold`` n'est jamais appelé sur le jeu d'évaluation (règle commune aux
   deux notebooks) ;
-- R4 : aucun entraînement (``fit``, ``fit_pipeline``, ``cross_validate_oof``...) ne suit le
+- R4 : aucun entraînement (``fit``, ``PipelineFitting.fit``, ``CrossValidation.out_of_fold``...) ne suit le
   premier accès au jeu d'évaluation ni ne l'utilise.
 
 Règles du notebook 04 (registre et serving) :
 - R3 (commune) ;
-- R5 : aucun entraînement ni choix de seuil (``best_threshold``, ``fit``, ``fit_pipeline``,
-  ``cross_validate_oof``...), ni import de ces fonctions ;
+- R5 : aucun entraînement ni choix de seuil (``best_threshold``, ``fit``, ``out_of_fold``...), ni
+  import des classes qui les portent (``BusinessCost``, ``PipelineFitting``, ``CrossValidation``) ;
 - R6 : ``THRESHOLD`` est lu depuis le run final ou la version enregistrée
   (``final_run["params.threshold"]`` ou ``tags["threshold"]``), jamais recalculé ;
 - R7 : la promotion passe par ``ModelRegistryManager.promote`` ; aucun appel direct à
@@ -53,15 +53,17 @@ NOTEBOOK_04 = PROJ_ROOT / "notebooks" / "04_registry_serving.ipynb"
 # Noms de variables et attribut qui désignent le jeu d'évaluation final
 EVALUATION_NAMES = frozenset({"holdout", "y_holdout", "X_holdout"})
 EVALUATION_ATTRIBUTE = "evaluation"
-# Fonction de choix du seuil et attribut des prédictions out-of-fold
+# Méthode de choix du seuil (BusinessCost.best_threshold) et attribut des prédictions out-of-fold
 THRESHOLD_SEARCH = "best_threshold"
 OOF_ATTRIBUTE = "oof"
-# Appels qui ajustent un modèle ou une transformation
-TRAINING_CALLS = frozenset(
-    {"fit", "fit_pipeline", "cross_validate", "cross_validate_oof", "fit_transform", "partial_fit"}
-)
+# Appels qui ajustent un modèle ou une transformation (PipelineFitting.fit compris :
+# le nom de méthode suffit ; CrossValidation.out_of_fold ajuste un pipeline par pli)
+TRAINING_CALLS = frozenset({"fit", "cross_validate", "out_of_fold", "fit_transform", "partial_fit"})
 # Appels interdits dans le notebook 04 : entraînement et choix du seuil
 FORBIDDEN_IN_04 = TRAINING_CALLS | {THRESHOLD_SEARCH}
+# Imports interdits dans le notebook 04 : ces appels et les classes de src.modeling.train qui
+# les portent
+FORBIDDEN_IMPORTS_IN_04 = FORBIDDEN_IN_04 | {"BusinessCost", "PipelineFitting", "CrossValidation"}
 # Clés sous lesquelles le notebook 03 enregistre le seuil (paramètre du run, tag de version)
 THRESHOLD_KEYS = frozenset({"params.threshold", "threshold"})
 CHAMPION_NAMES = frozenset({"CHAMPION_ALIAS"})
@@ -292,7 +294,7 @@ class ProtocolRules:
                     imported = {alias.name.rsplit(".", 1)[-1] for alias in node.names}
                     violations.extend(
                         f"cellule {position} : import interdit de {name}"
-                        for name in sorted(imported & FORBIDDEN_IN_04)
+                        for name in sorted(imported & FORBIDDEN_IMPORTS_IN_04)
                     )
         return violations
 
@@ -411,9 +413,10 @@ def synthetic(*sources: str) -> Cells:
 # Notebooks synthétiques conformes, base des variantes fautives
 VALID_03 = (
     "DATA = loader.load()\nBEST_PARAMS = {'num_leaves': 31}",
-    "THRESHOLD, cost = best_threshold(y, best_cv.oof)",
-    "final = fit_pipeline(pipeline, X, y)",
-    "holdout = DATA.evaluation.drop(columns='TARGET')\nmetrics = evaluate(y_holdout, p, THRESHOLD)",
+    "THRESHOLD, cost = BusinessCost().best_threshold(y, best_cv.oof)",
+    "final = PipelineFitting.fit(pipeline, X, y)",
+    "holdout = DATA.evaluation.drop(columns='TARGET')\n"
+    "metrics = ScoreEvaluator().evaluate(y_holdout, p, THRESHOLD)",
 )
 VALID_04 = (
     "manager = ModelRegistryManager(client, MODEL_NAME)",
@@ -509,13 +512,13 @@ def test_cellule_illisible_fait_echouer_le_controle() -> None:
         ),
         pytest.param(
             ProtocolRules.threshold_from_oof,
-            (*VALID_03, "THRESHOLD, cost = best_threshold(y_holdout, holdout_proba)"),
+            (*VALID_03, "THRESHOLD, cost = BusinessCost().best_threshold(y_holdout, holdout_proba)"),
             "sans best_threshold",
             id="seuil_choisi_sur_le_holdout",
         ),
         pytest.param(
             ProtocolRules.no_threshold_search_on_evaluation,
-            (*VALID_03, "t, c = best_threshold(y_holdout, holdout_proba)"),
+            (*VALID_03, "t, c = BusinessCost().best_threshold(y_holdout, holdout_proba)"),
             "best_threshold appliqué",
             id="recherche_de_seuil_sur_le_holdout",
         ),
@@ -533,7 +536,7 @@ def test_cellule_illisible_fait_echouer_le_controle() -> None:
         ),
         pytest.param(
             ProtocolRules.no_training_after_evaluation,
-            (*VALID_03, "final = fit_pipeline(pipeline, X, y)"),
+            (*VALID_03, "final = PipelineFitting.fit(pipeline, X, y)"),
             "après le premier accès",
             id="entrainement_apres_evaluation",
         ),
@@ -558,12 +561,20 @@ def test_violation_du_notebook_03_detectee(rule: Rule, sources: tuple[str, ...],
     "forbidden",
     [
         "pipeline.fit(X, y)",
-        "model = fit_pipeline(pipeline, X, y)",
-        "result = cross_validate_oof(pipeline, X, y, folds)",
-        "t, c = best_threshold(y, proba)",
-        "from src.modeling.train import best_threshold",
+        "model = PipelineFitting.fit(pipeline, X, y)",
+        "result = CrossValidation.out_of_fold(pipeline, X, y, folds)",
+        "t, c = BusinessCost().best_threshold(y, proba)",
+        "from src.modeling.train import BusinessCost",
+        "from src.modeling.train import PipelineFitting",
     ],
-    ids=["fit", "fit_pipeline", "cross_validate_oof", "best_threshold", "import_best_threshold"],
+    ids=[
+        "fit",
+        "pipeline_fitting",
+        "out_of_fold",
+        "best_threshold",
+        "import_business_cost",
+        "import_fitting",
+    ],
 )
 def test_ajustement_ou_choix_de_seuil_dans_le_04_detecte(forbidden: str) -> None:
     """R5 : tout ajustement ou choix de seuil dans le notebook 04 est signalé."""
@@ -575,7 +586,9 @@ def test_ajustement_ou_choix_de_seuil_dans_le_04_detecte(forbidden: str) -> None
     [
         pytest.param("THRESHOLD = 0.4", "ne provient pas", id="valeur_codee_en_dur"),
         pytest.param(
-            "THRESHOLD, _ = best_threshold(y_holdout, proba)", "recalculé", id="recalcule_sur_le_holdout"
+            "THRESHOLD, _ = BusinessCost().best_threshold(y_holdout, proba)",
+            "recalculé",
+            id="recalcule_sur_le_holdout",
         ),
     ],
 )

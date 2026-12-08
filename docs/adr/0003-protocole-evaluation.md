@@ -13,7 +13,7 @@ de l'ordre du bruit de la validation croisée.
 ## Décision
 
 1. **Holdout** : `application_train` est coupé en développement (80 %) et holdout (20 %),
-   stratifié, graine 42, avant toute modélisation (`src/dataset.py`, `split_holdout`).
+   stratifié, graine 42, avant toute modélisation (`src/dataset.py`, `HoldoutSplitter`).
 2. **Sélection** : tous les choix (modèle, déséquilibre, variables, hyperparamètres, seuil) se
    font sur les mêmes 5 plis `StratifiedKFold` du développement, à partir des prédictions
    out-of-fold. Les transformations sont ajustées dans des pipelines, pli par pli.

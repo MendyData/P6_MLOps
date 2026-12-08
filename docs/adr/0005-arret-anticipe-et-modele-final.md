@@ -10,12 +10,12 @@ et le modèle final doit suivre la procédure qui a été évaluée en validatio
 
 ## Décision
 
-- **Arrêt anticipé** (`fit_pipeline`, `src/modeling/train.py`) : dans chaque pli, 10 % du pli
+- **Arrêt anticipé** (`PipelineFitting.fit`, `src/modeling/train.py`) : dans chaque pli, 10 % du pli
   d'entraînement (tirage stratifié) forment l'échantillon d'arrêt ; patience de 200 arbres,
   10 000 arbres au plus. Le critère est l'**AUC seule** : `eval_metric="auc"` et
-  `first_metric_only=True`. LightGBM évalue aussi la logloss par défaut ; `fit_pipeline` vérifie
+  `first_metric_only=True`. LightGBM évalue aussi la logloss par défaut ; `PipelineFitting.fit` vérifie
   après l'entraînement que l'AUC était bien la première métrique et lève une erreur sinon.
-- **Journalisation** : réglages (`early_stopping_params`) et nombre d'arbres de chaque pli
+- **Journalisation** : réglages (`PipelineFitting.early_stopping_params`) et nombre d'arbres de chaque pli
   journalisés dans MLflow ; pour le modèle final, courbe d'AUC de l'échantillon d'arrêt à chaque
   itération par `mlflow.lightgbm.autolog` (ADR-0008).
 - **Modèle final** : même procédure appliquée à tout le développement (90 % pour apprendre, 10 %

@@ -17,7 +17,7 @@ from sklearn.pipeline import Pipeline
 
 from src import explain
 from src.explain import ExplanationInconsistentError, LocalExplanation, ShapExplainer
-from src.modeling.train import fit_pipeline, make_preprocessor
+from src.modeling.train import PipelineFitting, Preprocessing
 from src.plots import ShapPlots
 
 # Nombre maximal d'arbres du pipeline à arrêt anticipé : l'arrêt doit intervenir avant
@@ -37,11 +37,11 @@ def early_stopped_pipeline(credit_data: tuple[pd.DataFrame, pd.Series]) -> Pipel
     X, y = credit_data
     pipeline = Pipeline(
         [
-            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("pre", Preprocessing.make(scale=False, min_frequency=1)),
             ("model", LGBMClassifier(n_estimators=MAX_TREES, num_leaves=7, random_state=0, verbose=-1)),
         ]
     )
-    return fit_pipeline(pipeline, X, y, early_stopping_rounds=5)
+    return PipelineFitting.fit(pipeline, X, y, early_stopping_rounds=5)
 
 
 def _shift_values(monkeypatch: pytest.MonkeyPatch, shift: float) -> None:

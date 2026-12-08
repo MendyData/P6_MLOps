@@ -49,6 +49,7 @@ SERVER_WORKERS = 1
 
 __all__ = [
     "BACKEND_URI_VARIABLE",
+    "BackendCli",
     "BackendStoreUri",
     "MissingBackendUriError",
     "SchemaInitializer",
@@ -240,43 +241,50 @@ class ServerLauncher:
             return 0
 
 
-def initialize_schema(uri: BackendStoreUri) -> bool:
-    """Initialise le schéma et affiche un bilan masqué ; renvoie False en cas d'échec."""
-    print(f"Backend MLflow : {uri.masked}")
-    try:
-        report = SchemaInitializer(uri).initialize()
-    except Exception as error:
-        # Jamais de traceback : les arguments des appels peuvent contenir l'URI.
-        print(f"ERREUR ({type(error).__name__}) : {uri.redact(str(error))}", file=sys.stderr)
-        return False
-    state = "créé" if report.created else "déjà présent"
-    print(
-        f"Schéma {state} : {report.tables_before} -> {report.tables_after} tables, révision {report.revision}"
-    )
-    return True
+class BackendCli:
+    """Interface en ligne de commande du backend (python -m src.mlflow_backend init | serve)."""
 
+    @staticmethod
+    def initialize_schema(uri: BackendStoreUri) -> bool:
+        """Initialise le schéma et affiche un bilan masqué ; renvoie False en cas d'échec."""
+        print(f"Backend MLflow : {uri.masked}")
+        try:
+            report = SchemaInitializer(uri).initialize()
+        except Exception as error:
+            # Jamais de traceback : les arguments des appels peuvent contenir l'URI.
+            print(f"ERREUR ({type(error).__name__}) : {uri.redact(str(error))}", file=sys.stderr)
+            return False
+        state = "créé" if report.created else "déjà présent"
+        print(
+            f"Schéma {state} : {report.tables_before} -> {report.tables_after} tables, "
+            f"révision {report.revision}"
+        )
+        return True
 
-def main(argv: list[str] | None = None) -> int:
-    """Point d'entrée : « init » crée ou vérifie le schéma, « serve » démarre ensuite le serveur."""
-    parser = argparse.ArgumentParser(prog="python -m src.mlflow_backend", description=__doc__)
-    parser.add_argument("action", choices=["init", "serve"], nargs="?", default="init")
-    action = parser.parse_args(argv).action
-    try:
-        uri = BackendStoreUri.from_env_file(ENV_FILE, os.environ)
-    except MissingBackendUriError as error:
-        print(f"ERREUR : {error}", file=sys.stderr)
-        return 1
-    if not initialize_schema(uri):
-        return 1
-    if action == "init":
-        return 0
-    launcher = ServerLauncher(uri)
-    if launcher.port_in_use():
-        print(f"ERREUR : le port {launcher.port} est déjà occupé (serveur déjà démarré ?).", file=sys.stderr)
-        return 1
-    print(f"Serveur MLflow : {launcher.tracking_uri}  (artefacts : mlartifacts/ ; Ctrl+C pour arrêter)")
-    return launcher.run()
+    @staticmethod
+    def main(argv: list[str] | None = None) -> int:
+        """Point d'entrée : « init » crée ou vérifie le schéma, « serve » démarre ensuite le serveur."""
+        parser = argparse.ArgumentParser(prog="python -m src.mlflow_backend", description=__doc__)
+        parser.add_argument("action", choices=["init", "serve"], nargs="?", default="init")
+        action = parser.parse_args(argv).action
+        try:
+            uri = BackendStoreUri.from_env_file(ENV_FILE, os.environ)
+        except MissingBackendUriError as error:
+            print(f"ERREUR : {error}", file=sys.stderr)
+            return 1
+        if not BackendCli.initialize_schema(uri):
+            return 1
+        if action == "init":
+            return 0
+        launcher = ServerLauncher(uri)
+        if launcher.port_in_use():
+            print(
+                f"ERREUR : le port {launcher.port} est déjà occupé (serveur déjà démarré ?).", file=sys.stderr
+            )
+            return 1
+        print(f"Serveur MLflow : {launcher.tracking_uri}  (artefacts : mlartifacts/ ; Ctrl+C pour arrêter)")
+        return launcher.run()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(BackendCli.main())

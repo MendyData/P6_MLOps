@@ -30,11 +30,6 @@ class ExplanationInconsistentError(RuntimeError):
     """Les valeurs SHAP ne redonnent pas le score du modèle : l'explication serait trompeuse."""
 
 
-def _sigmoid(score: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    """Probabilité correspondant à un score brut en log-odds."""
-    return np.asarray(1.0 / (1.0 + np.exp(-score)), dtype=np.float64)
-
-
 # eq=False : l'égalité générée comparerait des tableaux et des DataFrame champ par champ, ce qui
 # lève « truth value ambiguous » ; les explications se comparent donc par identité.
 @dataclass(frozen=True, eq=False)
@@ -107,6 +102,11 @@ class ShapExplainer:
         self._model = pipeline[-1]
         self._explainer: shap.TreeExplainer | None = None
 
+    @staticmethod
+    def _sigmoid(score: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        """Probabilité correspondant à un score brut en log-odds."""
+        return np.asarray(1.0 / (1.0 + np.exp(-score)), dtype=np.float64)
+
     @property
     def explainer(self) -> shap.TreeExplainer:
         """TreeExplainer du classifieur, construit au premier usage puis réutilisé."""
@@ -175,7 +175,7 @@ class ShapExplainer:
         encoded = self.encode(row)
         values, base = self._shap_values(encoded)
         probability = float(self._pipeline.predict_proba(row)[0, 1])
-        shap_probability = float(_sigmoid(np.asarray(base[0] + values[0].sum())))
+        shap_probability = float(self._sigmoid(np.asarray(base[0] + values[0].sum())))
         if not np.isclose(shap_probability, probability, atol=ADDITIVITY_TOLERANCE):
             raise ExplanationInconsistentError(
                 f"Explication incohérente : SHAP donne {shap_probability:.8f}, le modèle {probability:.8f}"

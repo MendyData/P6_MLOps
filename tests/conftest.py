@@ -22,7 +22,7 @@ import pytest
 from lightgbm import LGBMClassifier
 from sklearn.pipeline import Pipeline
 
-from src.modeling.train import make_preprocessor
+from src.modeling.train import Preprocessing
 
 APPLICATION_COLUMNS = {
     "DAYS_EMPLOYED": [-1000, 365243, -50, -300],
@@ -139,7 +139,7 @@ def lgbm_pipeline(credit_data: tuple[pd.DataFrame, pd.Series]) -> Pipeline:
     X, y = credit_data
     pipeline = Pipeline(
         [
-            ("pre", make_preprocessor(scale=False, min_frequency=1)),
+            ("pre", Preprocessing.make(scale=False, min_frequency=1)),
             ("model", LGBMClassifier(n_estimators=20, num_leaves=7, random_state=0, verbose=-1)),
         ]
     )
