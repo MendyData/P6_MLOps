@@ -57,7 +57,18 @@ class PopulationStability:
         return categories.value_counts(normalize=True)
 
     def table(self, reference: pd.Series, current: pd.Series) -> pd.DataFrame:
-        """Part de chaque classe dans les deux populations et contribution de la classe au PSI."""
+        """Part de chaque classe dans les deux populations et contribution de la classe au PSI.
+
+        Lève ValueError si une population est vide ou entièrement manquante : sans valeur
+        observée, les déciles et les parts n'ont pas de sens (un PSI calculé sur la seule
+        classe « Manquant » ne décrirait aucune dérive de la variable).
+        """
+        for name, population in (("référence", reference), ("courante", current)):
+            if population.notna().sum() == 0:
+                raise ValueError(
+                    f"population {name} vide ou entièrement manquante ({len(population)} valeur(s)) : "
+                    "PSI indéfini"
+                )
         reference_classes, current_classes = self._classes(reference, current)
         reference_share, current_share = self._shares(reference_classes).align(
             self._shares(current_classes), fill_value=0

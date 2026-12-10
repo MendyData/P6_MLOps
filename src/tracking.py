@@ -1,8 +1,9 @@
-"""Provenance des runs MLflow : version du code et des bibliothèques.
+"""Provenance des runs MLflow : version du code, du notebook, des bibliothèques et du système.
 
 Chaque run du notebook 03 porte ces tags, pour retrouver les conditions exactes de
 l'expérience : commit git, présence de modifications non commitées dans le code, versions
-de Python et des bibliothèques qui déterminent les résultats, empreinte du code du notebook.
+de Python et des bibliothèques qui déterminent les résultats, système et processeur,
+empreinte du code du notebook et identité de ce code avec celui du commit.
 """
 
 import hashlib
@@ -31,6 +32,18 @@ CODE_MODIFIED_TAG = "code_non_commite"
 # promotion refuse toute autre valeur : code modifié ("true"), état inconnu, tag absent ou
 # mal formé (liste blanche : une provenance non attestée n'est jamais présumée propre).
 COMMITTED_CODE_STATE = "false"
+# Tags du notebook : empreinte de son code, et identité de ce code avec la version commitée.
+# Le notebook est exclu du statut git (son exécution le modifie) : sans le second tag, un
+# notebook modifié puis exécuté sans commit produirait un run que le commit ne reproduit pas.
+NOTEBOOK_SHA_TAG = "notebook_sha"
+NOTEBOOK_COMMITTED_TAG = "notebook_commite"
+# Seule valeur qui atteste que le code du notebook est celui du commit ; la garde de promotion
+# refuse toute autre valeur ("false", "inconnu", absente), comme pour COMMITTED_CODE_STATE
+COMMITTED_NOTEBOOK_STATE = "true"
+# Système et processeur : LightGBM déterministe ne garantit des résultats identiques qu'avec
+# le même système, le même processeur et les mêmes versions
+SYSTEM_TAG = "systeme"
+PROCESSOR_TAG = "processeur"
 GIT_TIMEOUT_SECONDS = 30
 
 
@@ -45,6 +58,9 @@ class RunProvenance:
     git_commit: str
     code_modified: bool | None
     library_versions: dict[str, str] = field(default_factory=dict)
+    # Inconnus par défaut : une provenance construite à la main ne les invente pas
+    system: str = UNKNOWN
+    processor: str = UNKNOWN
 
     @classmethod
     def collect(cls, repo_dir: Path = PROJ_ROOT) -> "RunProvenance":
@@ -56,6 +72,11 @@ class RunProvenance:
             # Statut illisible : état inconnu, jamais déclaré propre par défaut
             code_modified=None if commit is None or status is None else bool(status),
             library_versions={"python": platform.python_version(), **cls._library_versions()},
+            # platform.platform() donne le numéro de build (Windows-10-10.0.26300 sous Windows 11 :
+            # Python 3.11 ne distingue pas les deux noms, le build suffit à identifier le système)
+            system=platform.platform() or UNKNOWN,
+            # processor() est vide sur certains Linux : l'architecture (machine) le remplace
+            processor=platform.processor() or platform.machine() or UNKNOWN,
         )
 
     def tags(self) -> dict[str, str]:
@@ -67,8 +88,46 @@ class RunProvenance:
         return {
             "git_commit": self.git_commit,
             CODE_MODIFIED_TAG: modified,
+            SYSTEM_TAG: self.system,
+            PROCESSOR_TAG: self.processor,
             **{f"version_{name}": value for name, value in self.library_versions.items()},
         }
+
+    @classmethod
+    def notebook_tags(cls, notebook: Path, repo_dir: Path = PROJ_ROOT) -> dict[str, str]:
+        """Empreinte du code du notebook et son identité avec la version du dernier commit.
+
+        La version commitée est lue par ``git show HEAD:<chemin>`` et comparée sur le code seul
+        (les sorties de l'exécution en cours ne comptent pas). Valeurs du tag notebook_commite :
+        "true" si le code est identique ; "false" si le code diffère ou si le notebook n'est pas
+        dans le commit ; "inconnu" hors dépôt, hors du dossier du dépôt ou si la version
+        commitée n'est pas un notebook lisible (jamais présumé commité par défaut).
+        """
+        current = cls.notebook_fingerprint(notebook)
+        return {
+            NOTEBOOK_SHA_TAG: current,
+            NOTEBOOK_COMMITTED_TAG: cls._notebook_state(notebook, repo_dir, current),
+        }
+
+    @classmethod
+    def _notebook_state(cls, notebook: Path, repo_dir: Path, current: str) -> str:
+        """État du notebook par rapport au commit : "true", "false" ou "inconnu"."""
+        try:
+            relative = notebook.resolve().relative_to(repo_dir.resolve()).as_posix()
+        except ValueError:
+            return UNKNOWN
+        if cls._git(repo_dir, "rev-parse", "HEAD") is None:
+            return UNKNOWN
+        # "./" : chemin relatif au dossier repo_dir, même s'il n'est pas la racine du dépôt
+        committed = cls._git(repo_dir, "show", f"HEAD:./{relative}")
+        if committed is None:
+            return "false"  # dépôt lisible, mais notebook absent du commit
+        try:
+            committed_fingerprint = cls._code_fingerprint(nbformat.reads(committed, as_version=4))
+        except (ValueError, KeyError, AttributeError, TypeError):
+            # NotJSONError et NBFormatError dérivent de ValueError ; structure inattendue sinon
+            return UNKNOWN
+        return COMMITTED_NOTEBOOK_STATE if committed_fingerprint == current else "false"
 
     @staticmethod
     def _git(repo_dir: Path, *args: str) -> str | None:
@@ -94,8 +153,12 @@ class RunProvenance:
         Le notebook n'entre pas dans le statut git, car son exécution le modifie : cette
         empreinte identifie la version du code réellement exécutée.
         """
-        cells = nbformat.read(notebook, as_version=4).cells
-        code = "\n\x00\n".join(cell.source for cell in cells if cell.cell_type == "code")
+        return RunProvenance._code_fingerprint(nbformat.read(notebook, as_version=4))
+
+    @staticmethod
+    def _code_fingerprint(notebook: nbformat.NotebookNode) -> str:
+        """Empreinte des cellules de code d'un notebook déjà lu (16 premiers caractères du SHA-256)."""
+        code = "\n\x00\n".join(cell.source for cell in notebook.cells if cell.cell_type == "code")
         return hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
 
     @classmethod

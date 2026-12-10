@@ -25,8 +25,13 @@ import mlflow
 from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 
-from src.config import AUC_SUSPICION_THRESHOLD, COST_EQUIVALENCE_MARGIN, MAX_OOF_HOLDOUT_COST_GAP
-from src.tracking import CODE_MODIFIED_TAG, COMMITTED_CODE_STATE
+from src.config import AUC_SUSPICION_THRESHOLD, COST_EQUIVALENCE_MARGIN, COST_GAP_SE_MULTIPLIER
+from src.tracking import (
+    CODE_MODIFIED_TAG,
+    COMMITTED_CODE_STATE,
+    COMMITTED_NOTEBOOK_STATE,
+    NOTEBOOK_COMMITTED_TAG,
+)
 
 CANDIDATE_ALIAS = "candidate"
 CHAMPION_ALIAS = "champion"
@@ -45,6 +50,24 @@ METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baselin
 COST_TAGS = ("cost_fn", "cost_fp")
 NUMERIC_TAGS = (*METRIC_TAGS, *COST_TAGS)
 REQUIRED_TAGS = (*NUMERIC_TAGS, "data_version")
+# Tags de la tolérance de l'écart OOF / évaluation : écart-type du coût par demande (OOF) et
+# effectifs des deux jeux. Facultatifs à la lecture (un champion enregistré avant eux reste
+# lisible et comparable) ; absents sur une candidate, la garde refuse la promotion.
+COST_SD_TAG = "oof_cost_sd"
+COUNT_TAGS = ("n_train", "n_evaluation")
+# Paramètres effectifs de la garde, consignés sur la version examinée (promue ou refusée)
+GUARD_PARAMETER_TAGS = (
+    "garde_seuil_auc",
+    "garde_multiplicateur_erreur_type",
+    "garde_tolerance_ecart",
+    "garde_ecart_oof_evaluation",
+    "garde_marge_equivalence",
+    "garde_champion_compare",
+    "garde_limite_cout_oof",
+)
+NOT_COMPUTABLE = "non calculable"
+NO_CHAMPION = "aucun"
+NOT_APPLICABLE = "sans objet"
 # Noms de modèles sans apostrophe ni espace : ils sont insérés dans les filtres de recherche MLflow
 MODEL_NAME_PATTERN = re.compile(r"[\w.\-]+")
 # Identifiant de run MLflow (uuid4 en hexadécimal) : lui aussi inséré dans un filtre de recherche
@@ -80,7 +103,9 @@ class VersionMetrics:
     - ``holdout_*`` : mesures sur le jeu d'évaluation, utilisées seulement comme contrôles ;
     - ``baseline_cost_mean`` : coût de la meilleure politique triviale (tout accepter ou tout
       refuser) sur le même jeu d'évaluation ;
-    - ``cost_fn`` et ``cost_fp`` : coûts métier avec lesquels les coûts moyens ont été calculés.
+    - ``cost_fn`` et ``cost_fp`` : coûts métier avec lesquels les coûts moyens ont été calculés ;
+    - ``oof_cost_sd``, ``n_train`` et ``n_evaluation`` : écart-type du coût par demande et
+      effectifs, qui fixent la tolérance de l'écart OOF / évaluation (None si tag absent).
     """
 
     version: str
@@ -93,32 +118,70 @@ class VersionMetrics:
     cost_fp: float
     serving_checked: bool
     code_modified: str | None = None  # "true", "false", "inconnu", ou None (tag absent)
+    notebook_committed: str | None = None  # "true", "false", "inconnu", ou None (tag absent)
+    oof_cost_sd: float | None = None
+    n_train: int | None = None
+    n_evaluation: int | None = None
 
     @classmethod
     def from_model_version(cls, model_version: ModelVersion) -> "VersionMetrics":
         """Lit les mesures dans les tags posés à l'enregistrement de la version."""
         tags = model_version.tags
+        label = f"Version {model_version.version} de {model_version.name}"
         missing = [key for key in REQUIRED_TAGS if key not in tags]
         if missing:
-            raise ValueError(
-                f"Version {model_version.version} de {model_version.name} : tags manquants "
-                f"{missing}, impossible d'évaluer la promotion"
-            )
-        values = {key: float(tags[key]) for key in NUMERIC_TAGS}
+            raise ValueError(f"{label} : tags manquants {missing}, impossible d'évaluer la promotion")
+        values = {key: cls._numeric_tag(tags, key, label) for key in NUMERIC_TAGS}
         # Une valeur NaN rendrait toutes les comparaisons de la garde fausses, donc la passerait
         not_finite = {key: value for key, value in values.items() if not math.isfinite(value)}
         if not_finite:
-            raise ValueError(
-                f"Version {model_version.version} de {model_version.name} : mesure non finie "
-                f"{not_finite}, impossible d'évaluer la promotion"
-            )
+            raise ValueError(f"{label} : mesure non finie {not_finite}, impossible d'évaluer la promotion")
+        n_train, n_evaluation = (cls._count_tag(tags, key, label) for key in COUNT_TAGS)
         return cls(
             version=str(model_version.version),
             data_version=tags["data_version"],
             serving_checked=tags.get(SERVING_CHECKED_TAG) == "true",
             code_modified=tags.get(CODE_MODIFIED_TAG),
+            notebook_committed=tags.get(NOTEBOOK_COMMITTED_TAG),
+            oof_cost_sd=cls._cost_sd_tag(tags, label),
+            n_train=n_train,
+            n_evaluation=n_evaluation,
             **values,
         )
+
+    @staticmethod
+    def _numeric_tag(tags: dict[str, str], key: str, label: str) -> float:
+        """Mesure obligatoire lue comme nombre ; illisible : ValueError qui nomme le tag."""
+        try:
+            return float(tags[key])
+        except ValueError:
+            raise ValueError(f"{label} : tag {key} illisible ({tags[key]!r}, nombre attendu)") from None
+
+    @staticmethod
+    def _cost_sd_tag(tags: dict[str, str], label: str) -> float | None:
+        """Écart-type du coût par demande : None si absent, sinon nombre fini et positif ou nul."""
+        if COST_SD_TAG not in tags:
+            return None
+        try:
+            value = float(tags[COST_SD_TAG])
+        except ValueError:
+            value = math.nan
+        if not (math.isfinite(value) and value >= 0):
+            raise ValueError(
+                f"{label} : tag {COST_SD_TAG} invalide ({tags[COST_SD_TAG]!r}, nombre fini >= 0 attendu)"
+            )
+        return value
+
+    @staticmethod
+    def _count_tag(tags: dict[str, str], key: str, label: str) -> int | None:
+        """Effectif d'un jeu : None si absent, sinon entier strictement positif écrit sans décimale."""
+        if key not in tags:
+            return None
+        # Chiffres seuls, sans zéro de tête : int() accepterait aussi « 1_000 », « +5 » ou des
+        # espaces, écritures qu'aucun notebook du projet ne produit
+        if not re.fullmatch(r"[1-9][0-9]*", tags[key]):
+            raise ValueError(f"{label} : tag {key} invalide ({tags[key]!r}, entier >= 1 attendu)")
+        return int(tags[key])
 
 
 @dataclass(frozen=True)
@@ -127,8 +190,8 @@ class PromotionGuard:
 
     La garde ne sélectionne pas de modèle : le modèle et son seuil ont été choisis sur les
     prédictions out-of-fold. Contrôles sur la version seule : AUC non suspecte, serving
-    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu, code commité
-    attesté par le tag de provenance. Face au champion en place, des données ou des coûts
+    validé, meilleure qu'une politique triviale, écart OOF / évaluation contenu, code et
+    notebook commités attestés par les tags de provenance. Face au champion en place, des données ou des coûts
     métier différents sont un motif de refus (promotion à décider manuellement) ; à données et
     coûts identiques, la comparaison porte sur le coût OOF : le jeu d'évaluation n'oriente
     ainsi aucun choix entre versions et reste un contrôle.
@@ -145,16 +208,79 @@ class PromotionGuard:
     la marge, peuvent donc dégrader le coût de proche en proche ; le tag ``previous_champion``
     et l'historique des versions permettent de le voir, et chaque promotion reste lancée par
     une personne depuis le notebook 04.
+
+    Tolérance de l'écart OOF / évaluation (décision D7) : ``cost_gap_se_multiplier`` erreurs-
+    types de la différence entre deux coûts moyens, soit multiplicateur x écart-type du coût
+    par demande x racine(1/n_train + 1/n_évaluation). Elle s'élargit sur de petits jeux, où un
+    écart important reste dans le bruit, et se resserre sur de grands jeux. Les deux coûts ne
+    sont pas indépendants (seuil choisi sur l'OOF, holdout tiré de la même population) :
+    cette tolérance est un ordre de grandeur pour repérer une anomalie, pas un test statistique.
     """
 
     auc_suspicion_threshold: float = AUC_SUSPICION_THRESHOLD
-    max_cost_gap: float = MAX_OOF_HOLDOUT_COST_GAP
+    cost_gap_se_multiplier: float = COST_GAP_SE_MULTIPLIER
     cost_margin: float = COST_EQUIVALENCE_MARGIN
 
     def __post_init__(self) -> None:
-        """Refuse une marge négative (comparaison plus stricte qu'une égalité) ou non finie."""
+        """Refuse une marge ou un multiplicateur qui rendrait la garde absurde."""
+        # Marge négative : comparaison plus stricte qu'une égalité ; non finie : sans effet
         if not (math.isfinite(self.cost_margin) and self.cost_margin >= 0):
             raise ValueError(f"Marge de coût invalide : {self.cost_margin} (nombre fini >= 0 attendu)")
+        # Multiplicateur nul ou négatif : tout écart refusé ; non fini : aucun écart refusé
+        if not (math.isfinite(self.cost_gap_se_multiplier) and self.cost_gap_se_multiplier > 0):
+            raise ValueError(
+                f"Multiplicateur d'erreur-type invalide : {self.cost_gap_se_multiplier} "
+                "(nombre fini > 0 attendu)"
+            )
+
+    def gap_tolerance(self, candidate: VersionMetrics) -> float | None:
+        """Écart OOF / évaluation toléré pour cette version, ou None si ses tags manquent."""
+        if candidate.oof_cost_sd is None or candidate.n_train is None or candidate.n_evaluation is None:
+            return None
+        standard_error = candidate.oof_cost_sd * math.sqrt(1 / candidate.n_train + 1 / candidate.n_evaluation)
+        return self.cost_gap_se_multiplier * standard_error
+
+    def parameters(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> dict[str, str]:
+        """Valeurs effectives de la garde pour cette décision, à consigner sur la version.
+
+        Elles permettent de relire une décision sans recalculer : seuil d'AUC, tolérance et
+        écart observé, marge, champion comparé et limite de coût OOF qui en découle.
+        """
+        tolerance = self.gap_tolerance(candidate)
+        limit = self._comparison_limit(candidate, champion)
+        compared = (
+            champion.version
+            if champion is not None and champion.version != candidate.version
+            else NO_CHAMPION
+        )
+        return {
+            "garde_seuil_auc": str(self.auc_suspicion_threshold),
+            "garde_multiplicateur_erreur_type": f"{self.cost_gap_se_multiplier:g}",
+            "garde_tolerance_ecart": NOT_COMPUTABLE if tolerance is None else str(tolerance),
+            "garde_ecart_oof_evaluation": str(self._cost_gap(candidate)),
+            "garde_marge_equivalence": str(self.cost_margin),
+            "garde_champion_compare": compared,
+            "garde_limite_cout_oof": NOT_APPLICABLE if limit is None else str(limit),
+        }
+
+    @staticmethod
+    def _cost_gap(candidate: VersionMetrics) -> float:
+        """Écart absolu entre le coût moyen du jeu d'évaluation et le coût moyen OOF."""
+        return abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
+
+    def _comparison_limit(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> float | None:
+        """Coût OOF au-delà duquel la candidate est refusée face au champion, ou None.
+
+        None : pas de champion, version déjà champion, ou versions non comparables (données ou
+        coûts métier différents).
+        """
+        if champion is None or champion.version == candidate.version:
+            return None
+        if champion.data_version != candidate.data_version:
+            return None
+        if (candidate.cost_fn, candidate.cost_fp) != (champion.cost_fn, champion.cost_fp):
+            return None
+        return champion.oof_cost_mean * (1 + self.cost_margin)
 
     def refusals(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> list[str]:
         """Renvoie les motifs de refus ; une liste vide autorise la promotion."""
@@ -162,23 +288,20 @@ class PromotionGuard:
         # Pas de champion, ou version déjà champion : rien à comparer
         if champion is None or champion.version == candidate.version:
             return reasons
-        comparable = True
         if champion.data_version != candidate.data_version:
-            comparable = False
             reasons.append(
                 f"données différentes du champion (version {champion.version}) : coûts non "
                 "comparables, promotion à décider et à faire manuellement"
             )
         if (candidate.cost_fn, candidate.cost_fp) != (champion.cost_fn, champion.cost_fp):
-            comparable = False
             reasons.append(
                 f"coûts métier différents du champion (version {champion.version}) : FN / FP "
                 f"{candidate.cost_fn:g} / {candidate.cost_fp:g} contre {champion.cost_fn:g} / "
                 f"{champion.cost_fp:g}, coûts OOF non comparables, promotion à décider et à "
                 "faire manuellement"
             )
-        limit = champion.oof_cost_mean * (1 + self.cost_margin)
-        if comparable and candidate.oof_cost_mean > limit:
+        limit = self._comparison_limit(candidate, champion)
+        if limit is not None and candidate.oof_cost_mean > limit:
             reasons.append(
                 f"coût moyen OOF {candidate.oof_cost_mean:.4f} supérieur à celui du "
                 f"champion (version {champion.version}) : {champion.oof_cost_mean:.4f}, au-delà "
@@ -209,13 +332,44 @@ class PromotionGuard:
                 f"(tag {CODE_MODIFIED_TAG} {state}) : rien ne garantit que le commit enregistré "
                 "le reproduise"
             )
-        gap = abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
-        if gap > self.max_cost_gap:
-            reasons.append(
-                f"écart de coût OOF / évaluation {gap:.4f} > {self.max_cost_gap} : instabilité "
-                "ou fuite à expliquer avant toute promotion"
+        # Même règle pour le notebook d'entraînement, exclu du statut git du code
+        if candidate.notebook_committed != COMMITTED_NOTEBOOK_STATE:
+            state = (
+                "absent" if candidate.notebook_committed is None else f"= '{candidate.notebook_committed}'"
             )
+            reasons.append(
+                f"modèle issu d'un notebook non commité ou de provenance non attestée "
+                f"(tag {NOTEBOOK_COMMITTED_TAG} {state}) : rien ne garantit que le commit "
+                "enregistré le reproduise"
+            )
+        reasons.extend(self._gap_check(candidate))
         return reasons
+
+    def _gap_check(self, candidate: VersionMetrics) -> list[str]:
+        """Motif de refus lié à l'écart OOF / évaluation (tolérance non calculable comprise)."""
+        tolerance = self.gap_tolerance(candidate)
+        if tolerance is None:
+            absent = [
+                key
+                for key, value in zip(
+                    (COST_SD_TAG, *COUNT_TAGS),
+                    (candidate.oof_cost_sd, candidate.n_train, candidate.n_evaluation),
+                    strict=True,
+                )
+                if value is None
+            ]
+            return [
+                f"tolérance de l'écart de coût OOF / évaluation non calculable (tags absents : "
+                f"{', '.join(absent)}) : enregistrer la version avec ces tags"
+            ]
+        gap = self._cost_gap(candidate)
+        if gap > tolerance:
+            return [
+                f"écart de coût OOF / évaluation {gap:.4f} > tolérance {tolerance:.4f} "
+                f"({self.cost_gap_se_multiplier:g} erreurs-types) : instabilité ou fuite à "
+                "expliquer avant toute promotion"
+            ]
+        return []
 
 
 class ModelRegistryManager:
@@ -305,6 +459,11 @@ class ModelRegistryManager:
         self.client.set_model_version_tag(self.model_name, version, REFUSAL_REASON_TAG, reason)
         self.client.set_model_version_tag(self.model_name, version, VALIDATION_TAG, VALIDATION_REFUSED)
 
+    def _record_guard_parameters(self, version: str, parameters: dict[str, str]) -> None:
+        """Consigne sur la version les paramètres effectifs de la garde qui l'a jugée."""
+        for key, value in parameters.items():
+            self.client.set_model_version_tag(self.model_name, version, key, value)
+
     def promote(self, version: str, guard: PromotionGuard = PromotionGuard()) -> VersionMetrics | None:
         """Fait de la version candidate le champion validé, si la garde l'autorise.
 
@@ -315,7 +474,9 @@ class ModelRegistryManager:
         Refus de la garde (GuardRefusedError) : la version reçoit ``validation = refusee`` et le
         tag ``motif_refus`` (texte de l'exception, remplacé à chaque refus), sauf si elle est déjà
         champion ; l'alias ``candidate`` reste sur elle et le champion en place n'est pas modifié.
-        Une promotion réussie retire ce motif et passe ``validation`` à ``valide``.
+        Une promotion réussie retire ce motif et passe ``validation`` à ``valide``. Dans les deux
+        cas, les paramètres effectifs de la garde (``GUARD_PARAMETER_TAGS``) sont posés avant le
+        verdict ; une version déjà champion garde ceux de sa promotion.
 
         Quand la promotion remplace un autre champion, la nouvelle version reçoit le tag
         ``previous_champion`` avec le numéro de l'ancienne. Retour arrière : réattribuer
@@ -337,17 +498,20 @@ class ModelRegistryManager:
         candidate = VersionMetrics.from_model_version(model_version)
         previous = self.champion_metrics()
         refusals = guard.refusals(candidate, previous)
+        # Le champion en place garde le verdict et les paramètres de sa promotion
+        already_champion = previous is not None and previous.version == candidate.version
+        if not already_champion:
+            self._record_guard_parameters(str(version), guard.parameters(candidate, previous))
         if refusals:
             reason = " ; ".join(refusals)
-            # Le champion en place reste servi : il garde son verdict « valide »
-            if previous is None or previous.version != candidate.version:
+            if not already_champion:
                 self._record_refusal(str(version), reason)
             raise GuardRefusedError(f"Promotion refusée : {reason}")
         # Version refusée auparavant : son motif ne décrit plus son état
         if REFUSAL_REASON_TAG in model_version.tags:
             self.client.delete_model_version_tag(self.model_name, str(version), REFUSAL_REASON_TAG)
         self.client.set_model_version_tag(self.model_name, str(version), VALIDATION_TAG, VALIDATION_ACCEPTED)
-        if previous is not None and previous.version != candidate.version:
+        if previous is not None and not already_champion:
             self.client.set_model_version_tag(
                 self.model_name, str(version), PREVIOUS_CHAMPION_TAG, previous.version
             )

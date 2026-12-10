@@ -5,6 +5,7 @@ Exécution depuis la racine du projet : uv run pytest tests/test_registry.py
 """
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import mlflow
@@ -13,10 +14,11 @@ import pytest
 from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion, ModelVersionTag
 
-from src.config import AUC_SUSPICION_THRESHOLD, COST_EQUIVALENCE_MARGIN, MAX_OOF_HOLDOUT_COST_GAP
+from src.config import AUC_SUSPICION_THRESHOLD, COST_EQUIVALENCE_MARGIN, COST_GAP_SE_MULTIPLIER
 from src.modeling.registry import (
     CANDIDATE_ALIAS,
     CHAMPION_ALIAS,
+    GUARD_PARAMETER_TAGS,
     PREVIOUS_CHAMPION_TAG,
     REFUSAL_REASON_TAG,
     VALIDATION_TAG,
@@ -27,7 +29,7 @@ from src.modeling.registry import (
     VersionMetrics,
     VersionNotReadyError,
 )
-from src.tracking import CODE_MODIFIED_TAG, RunProvenance
+from src.tracking import CODE_MODIFIED_TAG, NOTEBOOK_COMMITTED_TAG, RunProvenance
 
 MODEL_NAME = "modele-de-test"
 
@@ -38,6 +40,14 @@ class ConstantModel(mlflow.pyfunc.PythonModel):
     def predict(self, context, model_input, params=None):
         """Renvoie une probabilité constante."""
         return [0.5] * len(model_input)
+
+
+# Dispersion du coût par demande et effectifs de l'exécution du 7 décembre 2026 (ordre de
+# grandeur réel) : tolérance de l'écart OOF / évaluation = 3 x 1,57 x racine(1/246 008 + 1/61 503)
+OOF_COST_SD = 1.57
+N_TRAIN = 246_008
+N_EVALUATION = 61_503
+GAP_TOLERANCE = COST_GAP_SE_MULTIPLIER * OOF_COST_SD * (1 / N_TRAIN + 1 / N_EVALUATION) ** 0.5
 
 
 def metrics(
@@ -51,6 +61,10 @@ def metrics(
     code_modified: str | None = "false",
     cost_fn: float = 10.0,
     cost_fp: float = 1.0,
+    notebook_committed: str | None = "true",
+    oof_cost_sd: float | None = OOF_COST_SD,
+    n_train: int | None = N_TRAIN,
+    n_evaluation: int | None = N_EVALUATION,
 ) -> VersionMetrics:
     """Construit des métriques de version plausibles pour les tests de la garde."""
     return VersionMetrics(
@@ -64,6 +78,10 @@ def metrics(
         cost_fp=cost_fp,
         serving_checked=serving_checked,
         code_modified=code_modified,
+        notebook_committed=notebook_committed,
+        oof_cost_sd=oof_cost_sd,
+        n_train=n_train,
+        n_evaluation=n_evaluation,
     )
 
 
@@ -77,6 +95,10 @@ VALID_TAGS = {
     "cost_fn": "10.0",
     "cost_fp": "1.0",
     CODE_MODIFIED_TAG: "false",
+    NOTEBOOK_COMMITTED_TAG: "true",
+    "oof_cost_sd": str(OOF_COST_SD),
+    "n_train": str(N_TRAIN),
+    "n_evaluation": str(N_EVALUATION),
 }
 
 
@@ -218,12 +240,13 @@ def test_guard_refuses_holdout_worse_than_oof():
 @pytest.mark.parametrize(
     ("cost", "oof_cost"),
     [
-        pytest.param(MAX_OOF_HOLDOUT_COST_GAP + 1e-6, 0.0, id="juste_au_dela_de_la_limite"),
-        pytest.param(0.5301, 0.48, id="ecart_0_0501"),
-        pytest.param(0.4299, 0.48, id="ecart_0_0501_holdout_meilleur"),
+        pytest.param(0.48 + GAP_TOLERANCE + 1e-6, 0.48, id="juste_au_dela_de_la_tolerance"),
+        pytest.param(0.48 - GAP_TOLERANCE - 1e-6, 0.48, id="juste_au_dela_holdout_meilleur"),
+        pytest.param(0.5301, 0.48, id="ecart_large"),
     ],
 )
 def test_guard_refuses_gap_above_limit(cost: float, oof_cost: float) -> None:
+    """Écart OOF / évaluation au-delà de la tolérance, dans un sens ou dans l'autre : refus."""
     refusals = PromotionGuard().refusals(metrics(cost=cost, oof_cost=oof_cost), champion=None)
     assert len(refusals) == 1 and "écart" in refusals[0]
 
@@ -250,6 +273,137 @@ def test_guard_accepts_same_version_already_champion():
     # Réexécuter le notebook ne doit pas bloquer la version déjà promue
     champion = metrics(version="2", data_version="autre", cost=0.10)
     assert PromotionGuard().refusals(metrics(version="2"), champion=champion) == []
+
+
+# --- Tolérance de l'écart OOF / évaluation (décision D7) ----------------------
+
+
+def test_guard_multiplier_comes_from_configuration():
+    """Trois erreurs-types de l'écart, constante de la configuration."""
+    assert PromotionGuard().cost_gap_se_multiplier == COST_GAP_SE_MULTIPLIER == 3
+
+
+def test_gap_tolerance_is_three_standard_errors_of_the_difference():
+    """3 x écart-type du coût par demande x racine(1/n_train + 1/n_évaluation)."""
+    assert PromotionGuard().gap_tolerance(metrics()) == pytest.approx(GAP_TOLERANCE, rel=1e-12)
+    assert abs(GAP_TOLERANCE - 0.0212) < 1e-4
+
+
+def test_guard_accepts_gap_within_tolerance():
+    """Écart de la version 4 (0,0073) : sous la tolérance, pas un motif de refus."""
+    assert PromotionGuard().refusals(metrics(cost=0.4786, oof_cost=0.4859), champion=None) == []
+    assert PromotionGuard().refusals(metrics(cost=0.48 + GAP_TOLERANCE * 0.99, oof_cost=0.48), None) == []
+
+
+def test_gap_tolerance_widens_on_small_samples():
+    """Même écart, petits effectifs : l'écart reste dans le bruit et n'est pas un refus."""
+    candidate = metrics(cost=0.40, oof_cost=0.48, n_train=1_000, n_evaluation=250)
+    assert PromotionGuard().refusals(candidate, champion=None) == []
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [{"oof_cost_sd": None}, {"n_train": None}, {"n_evaluation": None}],
+    ids=["ecart_type", "n_train", "n_evaluation"],
+)
+def test_guard_refuses_when_gap_tolerance_cannot_be_computed(missing):
+    """Tags de la tolérance absents : refus, jamais une tolérance par défaut."""
+    candidate = metrics(**missing)
+    assert PromotionGuard().gap_tolerance(candidate) is None
+    refusals = PromotionGuard().refusals(candidate, champion=None)
+    assert len(refusals) == 1 and "tolérance" in refusals[0]
+    assert next(iter(missing)) in refusals[0]
+
+
+@pytest.mark.parametrize("multiplier", [0.0, -1.0, float("nan"), float("inf")])
+def test_guard_rejects_invalid_multiplier(multiplier: float) -> None:
+    """Un multiplicateur nul, négatif ou non fini rendrait la tolérance absurde."""
+    with pytest.raises(ValueError, match="Multiplicateur d'erreur-type invalide"):
+        PromotionGuard(cost_gap_se_multiplier=multiplier)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("oof_cost_sd", "-0.1"),
+        ("oof_cost_sd", "nan"),
+        ("n_train", "0"),
+        ("n_evaluation", "12.5"),
+        # Écritures que int() accepterait : un effectif s'écrit en chiffres, sans signe ni espace
+        ("n_train", "246_008"),
+        ("n_train", " 246008 "),
+        ("n_evaluation", "+61503"),
+    ],
+)
+def test_invalid_tolerance_tags_are_rejected(key: str, value: str) -> None:
+    """Écart-type négatif ou non fini, effectif nul ou non entier : erreur qui nomme le tag."""
+    with pytest.raises(ValueError, match=key):
+        VersionMetrics.from_model_version(_model_version({**VALID_TAGS, key: value}))
+
+
+def test_unreadable_metric_tag_is_named() -> None:
+    """Mesure illisible : erreur qui nomme le tag, pas l'erreur brute de float()."""
+    with pytest.raises(ValueError, match="holdout_cost_mean"):
+        VersionMetrics.from_model_version(_model_version({**VALID_TAGS, "holdout_cost_mean": "abc"}))
+
+
+def test_tolerance_tags_are_read_from_the_version():
+    """Les tags posés par le notebook 04 donnent la tolérance de la garde."""
+    candidate = VersionMetrics.from_model_version(_model_version(VALID_TAGS))
+    assert (candidate.oof_cost_sd, candidate.n_train, candidate.n_evaluation) == (
+        OOF_COST_SD,
+        N_TRAIN,
+        N_EVALUATION,
+    )
+    assert candidate.notebook_committed == "true"
+
+
+def test_champion_without_new_tags_is_still_readable():
+    """Champion enregistré avant ces tags (version 4) : il reste lisible et comparable."""
+    old_tags = {
+        key: value
+        for key, value in VALID_TAGS.items()
+        if key not in ("oof_cost_sd", "n_train", "n_evaluation", NOTEBOOK_COMMITTED_TAG)
+    }
+    champion = VersionMetrics.from_model_version(_model_version(old_tags))
+    assert champion.oof_cost_sd is None and champion.notebook_committed is None
+    champion = replace(champion, version="1")
+    assert PromotionGuard().refusals(metrics(), champion=champion) == []
+
+
+# --- Notebook d'entraînement commité ---------------------------------------------
+
+
+@pytest.mark.parametrize("state", [None, "false", "inconnu", "", "True"])
+def test_guard_refuses_version_without_committed_notebook_attestation(state):
+    """Seul « true » atteste que le notebook commité a produit le modèle (liste blanche)."""
+    refusals = PromotionGuard().refusals(metrics(notebook_committed=state), champion=None)
+    assert len(refusals) == 1 and NOTEBOOK_COMMITTED_TAG in refusals[0]
+
+
+# --- Paramètres effectifs de la garde ----------------------------------------------
+
+
+def test_guard_parameters_describe_the_decision():
+    """Valeurs effectives lues par la garde, consignées sur la version examinée."""
+    champion = metrics(version="1", oof_cost=0.4857)
+    parameters = PromotionGuard().parameters(metrics(cost=0.4786, oof_cost=0.4859), champion)
+    assert set(parameters) == set(GUARD_PARAMETER_TAGS)
+    assert float(parameters["garde_tolerance_ecart"]) == pytest.approx(GAP_TOLERANCE, rel=1e-12)
+    assert float(parameters["garde_ecart_oof_evaluation"]) == pytest.approx(0.0073, abs=1e-12)
+    assert parameters["garde_multiplicateur_erreur_type"] == "3"
+    assert parameters["garde_seuil_auc"] == str(AUC_SUSPICION_THRESHOLD)
+    assert parameters["garde_marge_equivalence"] == str(COST_EQUIVALENCE_MARGIN)
+    assert parameters["garde_champion_compare"] == "1"
+    assert float(parameters["garde_limite_cout_oof"]) == pytest.approx(0.4857 * 1.01, rel=1e-12)
+
+
+def test_guard_parameters_without_champion_or_tolerance():
+    """Sans champion ni tags de tolérance, les paramètres le disent au lieu de les inventer."""
+    parameters = PromotionGuard().parameters(metrics(oof_cost_sd=None), champion=None)
+    assert parameters["garde_tolerance_ecart"] == "non calculable"
+    assert parameters["garde_champion_compare"] == "aucun"
+    assert parameters["garde_limite_cout_oof"] == "sans objet"
 
 
 # --- Registre (magasin SQLite temporaire) -----------------------------------
@@ -348,12 +502,13 @@ def test_promote_refuses_suspicious_auc_and_keeps_no_champion(registry):
 def test_repeated_refusal_replaces_the_reason(registry):
     manager, run_id, model_uri, client = registry
     version = _checked_candidate(manager, run_id, model_uri, VALID_TAGS)
-    with pytest.raises(GuardRefusedError):
+    with pytest.raises(GuardRefusedError, match="ROC-AUC"):
         manager.promote(version, guard=PromotionGuard(auc_suspicion_threshold=0.5))
 
-    # Écart OOF / évaluation de VALID_TAGS : 0,005, au-dessus de cette limite
-    with pytest.raises(GuardRefusedError):
-        manager.promote(version, guard=PromotionGuard(max_cost_gap=0.001))
+    # Écart OOF / évaluation de VALID_TAGS : 0,005, au-dessus de la tolérance à 0,5 erreur-type
+    # (0,5 x 1,57 x 0,0045, soit 0,0035)
+    with pytest.raises(GuardRefusedError, match="écart de coût"):
+        manager.promote(version, guard=PromotionGuard(cost_gap_se_multiplier=0.5))
 
     # Seul le dernier refus est décrit : le motif précédent est remplacé, pas cumulé
     tags = client.get_model_version(MODEL_NAME, version).tags
@@ -367,7 +522,7 @@ def test_version_refused_then_promoted_loses_its_refusal_reason(registry):
     version = _registered(manager, run_id, model_uri, VALID_TAGS)
     manager.mark_candidate(version)
     manager.mark_serving_checked(version)
-    with pytest.raises(PromotionRefusedError):
+    with pytest.raises(PromotionRefusedError, match="ROC-AUC"):
         manager.promote(version, guard=PromotionGuard(auc_suspicion_threshold=0.5))
     assert REFUSAL_REASON_TAG in client.get_model_version(MODEL_NAME, version).tags
 
@@ -558,7 +713,7 @@ def test_refused_current_champion_keeps_its_verdict(champion_v1):
     manager, client, first = champion_v1
     manager.mark_candidate(first)
 
-    with pytest.raises(PromotionRefusedError):
+    with pytest.raises(PromotionRefusedError, match="ROC-AUC"):
         manager.promote(first, guard=PromotionGuard(auc_suspicion_threshold=0.5))
 
     # Toujours servi : un champion ne porte jamais d'autre verdict que « valide »
@@ -577,3 +732,37 @@ def test_repromoting_current_champion_is_idempotent(champion_v1):
     aliases = client.get_registered_model(MODEL_NAME).aliases
     assert str(aliases[CHAMPION_ALIAS]) == first and CANDIDATE_ALIAS not in aliases
     assert PREVIOUS_CHAMPION_TAG not in client.get_model_version(MODEL_NAME, first).tags
+
+
+def test_guard_parameters_are_recorded_on_promoted_version(champion_v1):
+    """Version promue : la décision est consignée avec les paramètres effectifs de la garde."""
+    _manager, client, first = champion_v1
+    tags = client.get_model_version(MODEL_NAME, first).tags
+    assert set(GUARD_PARAMETER_TAGS) <= set(tags)
+    assert tags["garde_champion_compare"] == "aucun"
+
+
+def test_guard_parameters_are_recorded_on_refused_version(champion_v1):
+    """Version refusée : mêmes paramètres, avec le champion auquel elle a été comparée."""
+    manager, client, first = champion_v1
+    run_id, model_uri = _log_new_run_model()
+    second = _checked_candidate(manager, run_id, model_uri, {**VALID_TAGS, "oof_cost_mean": "0.60"})
+    with pytest.raises(GuardRefusedError, match="supérieur à celui du champion"):
+        manager.promote(second)
+    tags = client.get_model_version(MODEL_NAME, second).tags
+    assert tags[VALIDATION_TAG] == "refusee"
+    assert set(GUARD_PARAMETER_TAGS) <= set(tags)
+    assert tags["garde_champion_compare"] == first
+
+
+def test_refused_current_champion_keeps_its_guard_parameters(champion_v1):
+    """Un champion refusé à la réexécution garde les paramètres de sa promotion."""
+    manager, client, first = champion_v1
+    before = client.get_model_version(MODEL_NAME, first).tags
+    manager.mark_candidate(first)
+    with pytest.raises(GuardRefusedError, match="ROC-AUC"):
+        manager.promote(first, guard=PromotionGuard(auc_suspicion_threshold=0.5))
+    after = client.get_model_version(MODEL_NAME, first).tags
+    assert {key: after[key] for key in GUARD_PARAMETER_TAGS} == {
+        key: before[key] for key in GUARD_PARAMETER_TAGS
+    }

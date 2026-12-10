@@ -30,7 +30,10 @@ Règles du notebook 04 (registre et serving) :
   ``set_registered_model_alias`` avec l'alias champion ;
 - R8 : le run retenu est rapproché de la version actuelle du notebook 03 : instruction de
   premier niveau ``RunProvenance.require_same_notebook(final_run["tags.notebook_sha"], ...)``,
-  avant tout enregistrement (``register_run_model``, ``register_model``).
+  avant tout enregistrement (``register_run_model``, ``register_model``) ;
+- R9 : chaque tag lu par la garde de promotion (mesures, coûts, données, état du code et du
+  notebook, écart-type du coût et effectifs) est nommé par une chaîne littérale du notebook :
+  une version enregistrée sans l'un d'eux serait toujours refusée.
 
 Chaque règle est une fonction qui renvoie la liste des violations ; elle est appliquée aux
 vrais notebooks et à des notebooks synthétiques qui la violent volontairement.
@@ -46,6 +49,8 @@ from nbformat.notebooknode import NotebookNode
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
 
 from src.config import PROJ_ROOT
+from src.modeling.registry import COST_SD_TAG, COUNT_TAGS, REQUIRED_TAGS
+from src.tracking import CODE_MODIFIED_TAG, NOTEBOOK_COMMITTED_TAG
 
 NOTEBOOK_03 = PROJ_ROOT / "notebooks" / "03_modelisation.ipynb"
 NOTEBOOK_04 = PROJ_ROOT / "notebooks" / "04_registry_serving.ipynb"
@@ -73,6 +78,8 @@ PROVENANCE_CLASS = "RunProvenance"
 RUN_NOTEBOOK_TAG = "tags.notebook_sha"
 REGISTRATIONS = frozenset({"register_run_model", "register_model"})
 CHAMPION_VALUE = "champion"
+# Tags lus par la garde de promotion (R9), repris des constantes du registre et de la provenance
+GUARD_INPUT_TAGS = (*REQUIRED_TAGS, CODE_MODIFIED_TAG, NOTEBOOK_COMMITTED_TAG, COST_SD_TAG, *COUNT_TAGS)
 
 Cells = list[ast.Module]
 Rule = Callable[[Cells], list[str]]
@@ -387,6 +394,21 @@ class ProtocolRules:
             if name in REGISTRATIONS and (position, call.lineno) < checks[0]
         ]
 
+    @staticmethod
+    def guard_tags_written(cells: Cells) -> list[str]:
+        """R9 : chaque tag lu par la garde est nommé par une chaîne littérale du notebook.
+
+        Limite de l'analyse statique : la présence de la clé est vérifiée, pas sa valeur ni
+        son passage effectif à ``register_run_model`` (vérifiés par la garde elle-même, qui
+        refuse une version sans ces tags).
+        """
+        written = set().union(*(CodeQuery.string_constants(cell) for cell in cells))
+        return [
+            f"tag lu par la garde jamais écrit dans le notebook 04 : {tag}"
+            for tag in GUARD_INPUT_TAGS
+            if tag not in written
+        ]
+
 
 RULES_03: dict[str, Rule] = {
     "R1 évaluation après fixation": ProtocolRules.evaluation_after_freeze,
@@ -400,6 +422,7 @@ RULES_04: dict[str, Rule] = {
     "R6 seuil lu dans le registre": ProtocolRules.threshold_read_from_registry,
     "R7 promotion par le gestionnaire": ProtocolRules.champion_via_manager,
     "R8 run du notebook 03 actuel": ProtocolRules.run_matches_current_notebook,
+    "R9 tags de la garde écrits": ProtocolRules.guard_tags_written,
 }
 
 
@@ -408,6 +431,11 @@ def synthetic(*sources: str) -> Cells:
     cells = [new_markdown_cell("# Notebook synthétique")]
     cells += [new_code_cell(source) for source in sources]
     return NotebookCode.cells(new_notebook(cells=cells))
+
+
+def version_tags_source(tags: tuple[str, ...]) -> str:
+    """Code d'une cellule qui construit les tags de version avec les clés données."""
+    return "tags = {" + ", ".join(f"'{tag}': '1'" for tag in tags) + "}"
 
 
 # Notebooks synthétiques conformes, base des variantes fautives
@@ -421,6 +449,7 @@ VALID_03 = (
 VALID_04 = (
     "manager = ModelRegistryManager(client, MODEL_NAME)",
     "THRESHOLD = float(final_run['params.threshold'])",
+    version_tags_source(GUARD_INPUT_TAGS) + "\n"
     "RunProvenance.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)\n"
     "version, created = manager.register_run_model(RUN_ID, MODEL_URI, tags=tags)",
     "holdout = data.evaluation.drop(columns='TARGET')\noutput = registered.predict(holdout)",
@@ -674,3 +703,19 @@ def test_run_non_rapproche_du_notebook_03_detecte(sources: tuple[str, ...], expe
 def test_controle_de_provenance_dans_une_cellule_anterieure_accepte() -> None:
     """R8 : le contrôle peut précéder l'enregistrement dans une cellule antérieure."""
     assert ProtocolRules.run_matches_current_notebook(synthetic(CHECK, REGISTER)) == []
+
+
+@pytest.mark.parametrize("missing", GUARD_INPUT_TAGS)
+def test_tag_de_la_garde_non_ecrit_detecte(missing: str) -> None:
+    """R9 : un tag lu par la garde absent des tags de version est signalé, et nommé."""
+    tags = tuple(tag for tag in GUARD_INPUT_TAGS if tag != missing)
+    violations = ProtocolRules.guard_tags_written(synthetic(version_tags_source(tags), CHECK, REGISTER))
+    assert violations == [f"tag lu par la garde jamais écrit dans le notebook 04 : {missing}"]
+
+
+def test_tag_de_la_garde_cite_en_commentaire_non_compte() -> None:
+    """R9 : un tag seulement cité dans un commentaire n'est pas écrit."""
+    tags = tuple(tag for tag in GUARD_INPUT_TAGS if tag != COST_SD_TAG)
+    source = f"# '{COST_SD_TAG}' à ajouter\n" + version_tags_source(tags)
+    violations = ProtocolRules.guard_tags_written(synthetic(source, CHECK, REGISTER))
+    assert violations == [f"tag lu par la garde jamais écrit dans le notebook 04 : {COST_SD_TAG}"]

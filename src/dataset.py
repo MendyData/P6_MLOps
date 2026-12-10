@@ -33,6 +33,20 @@ from src.config import (
     RAW_DATA_DIR,
 )
 
+# Les 9 fichiers de la compétition utilisés par le projet (sample_submission.csv, fourni aussi
+# par Kaggle, n'en fait pas partie) : un téléchargement n'est complet que s'ils sont tous présents
+EXPECTED_RAW_FILES = (
+    "application_train.csv",
+    "application_test.csv",
+    "bureau.csv",
+    "bureau_balance.csv",
+    "previous_application.csv",
+    "POS_CASH_balance.csv",
+    "credit_card_balance.csv",
+    "installments_payments.csv",
+    "HomeCredit_columns_description.csv",
+)
+
 
 @dataclass(frozen=True)
 class KaggleDownloader:
@@ -57,10 +71,12 @@ class KaggleDownloader:
         Les notebooks et src/features.py lisent les CSV directement dans data/raw/.
         kagglehub refusant d'écrire dans un dossier non vide (data/raw contient .gitkeep),
         le téléchargement se fait dans data/raw/<compétition>/, puis les CSV sont déplacés
-        dans data/raw/. Si les fichiers sont déjà présents, rien n'est retéléchargé, sauf
-        avec ``force=True``.
+        dans data/raw/. Si les 9 fichiers attendus (EXPECTED_RAW_FILES) sont déjà présents, rien
+        n'est retéléchargé, sauf avec ``force=True`` ; s'il en manque un, le téléchargement est
+        relancé. Après le déplacement, un fichier attendu absent lève FileNotFoundError qui
+        nomme les fichiers manquants, au lieu d'un échec tardif dans la préparation.
         """
-        if not force and (self.raw_dir / "application_train.csv").exists():
+        if not force and not self._missing_files():
             return self.raw_dir
 
         self.authenticate()
@@ -82,7 +98,17 @@ class KaggleDownloader:
 
         for csv in Path(path).glob("*.csv"):
             csv.replace(self.raw_dir / csv.name)
+        missing = self._missing_files()
+        if missing:
+            raise FileNotFoundError(
+                f"Téléchargement incomplet : {len(missing)} fichier(s) attendu(s) absent(s) de "
+                f"{self.raw_dir} : {', '.join(missing)}"
+            )
         return self.raw_dir
+
+    def _missing_files(self) -> list[str]:
+        """Fichiers attendus absents de data/raw/, dans l'ordre de EXPECTED_RAW_FILES."""
+        return [name for name in EXPECTED_RAW_FILES if not (self.raw_dir / name).exists()]
 
 
 @dataclass(frozen=True)

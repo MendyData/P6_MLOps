@@ -87,7 +87,12 @@ def test_validation_croisee_reproductible(credit_data: tuple[pd.DataFrame, pd.Se
     model = Pipeline(
         [
             ("pre", Preprocessing.make(scale=False, min_frequency=1)),
-            ("model", LGBMClassifier(n_estimators=30, random_state=0, verbose=-1)),
+            # deterministic=True : mêmes réglages que le modèle du projet, résultat stable entre
+            # machines et nombres de threads, pas seulement entre deux appels successifs
+            (
+                "model",
+                LGBMClassifier(n_estimators=30, random_state=0, deterministic=True, verbose=-1),
+            ),
         ]
     )
     first = CrossValidation.out_of_fold(model, X, y, folds, resample=True, train_auc_sample=100)
@@ -327,6 +332,17 @@ def test_resume_avec_nombre_d_arbres_lightgbm() -> None:
     result = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.8, 0.9])
     result.best_iterations = [100, 300]
     assert result.summary(Y_PAIRED)["best_iteration_mean"] == 200.0
+
+
+@pytest.mark.parametrize("length", [7, 9])
+def test_resultat_refuse_des_etiquettes_de_longueur_differente(length: int) -> None:
+    """Étiquettes d'un autre jeu que les probabilités OOF : erreur explicite, pas de coût faux."""
+    result = _cv_result([0.6, 0.65, 0.1, 0.2, 0.7, 0.1, 0.2, 0.3], [0.8, 0.9])
+    labels = np.resize(Y_PAIRED, length)
+    with pytest.raises(ValueError, match="longueurs"):
+        result.fold_costs(labels)
+    with pytest.raises(ValueError, match="longueurs"):
+        result.summary(labels)
 
 
 def test_comparaison_appariee_pli_par_pli() -> None:

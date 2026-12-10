@@ -11,7 +11,7 @@ from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from src.modeling.predict import CreditScoringModel
+from src.modeling.predict import CreditScoringModel, SyntheticRequest
 from src.modeling.train import THRESHOLDS, BusinessCost, Preprocessing
 
 
@@ -93,6 +93,7 @@ def test_best_threshold_follows_cost_ratio():
 
 @pytest.fixture
 def scoring_model():
+    """Pipeline de scoring ajusté sur 4 demandes : une variable numérique, une catégorielle."""
     X = pd.DataFrame(
         {"AMT_CREDIT": [1.0, 2.0, 3.0, 4.0], "NAME_CONTRACT_TYPE": ["Cash", "Cash", "Rev", np.nan]}
     )
@@ -391,3 +392,80 @@ def test_trivial_policy_cost_is_cheapest_of_accept_all_and_refuse_all():
     assert BusinessCost(cost_fn=10, cost_fp=1).trivial_policy_cost(
         np.array([1] * 60 + [0] * 40)
     ) == pytest.approx(0.4)
+
+
+# --- Exemple synthétique : requête représentative du train, sans demande réelle ---------------
+# 4 demandes : une variable décimale avec une valeur manquante, deux variables entières, deux
+# variables qualitatives (dont une à égalité entre deux modalités)
+SYNTHETIC_TRAIN = pd.DataFrame(
+    {
+        "AMT_CREDIT": [100.0, np.nan, 300.0, 250.0],
+        "DAYS_BIRTH": np.array([-10_000, -12_000, -12_003, -20_000], dtype=np.int64),
+        "CNT_CHILDREN": np.array([0, 1, 0, 3], dtype=np.int64),
+        "NAME_CONTRACT_TYPE": ["Cash loans", None, "Revolving loans", "Cash loans"],
+        "CODE_GENDER": ["M", "F", None, None],
+    },
+    index=pd.Index([11, 12, 13, 14], name="SK_ID_CURR"),
+)
+
+
+def test_exemple_synthetique_une_ligne_aux_colonnes_et_types_du_train() -> None:
+    """Une seule demande, mêmes colonnes dans le même ordre et mêmes types que le train."""
+    frame = SyntheticRequest.from_training(SYNTHETIC_TRAIN).frame
+    assert len(frame) == 1
+    assert list(frame.columns) == list(SYNTHETIC_TRAIN.columns)
+    pd.testing.assert_series_equal(frame.dtypes, SYNTHETIC_TRAIN.dtypes)
+
+
+def test_exemple_synthetique_medianes_et_modalites_les_plus_frequentes() -> None:
+    """Médiane hors valeurs manquantes, arrondie pour les entiers ; modalité la plus fréquente."""
+    row = SyntheticRequest.from_training(SYNTHETIC_TRAIN).frame.iloc[0]
+    assert row["AMT_CREDIT"] == pytest.approx(250.0)  # médiane de 100, 250 et 300
+    # Médiane -12 001,5 : arrondi au plus proche, moitié vers l'entier pair (numpy.rint)
+    assert row["DAYS_BIRTH"] == -12_002
+    assert row["CNT_CHILDREN"] == 0
+    assert row["NAME_CONTRACT_TYPE"] == "Cash loans"
+    # Égalité F / M : la première modalité dans l'ordre alphabétique, résultat reproductible
+    assert row["CODE_GENDER"] == "F"
+
+
+def test_exemple_synthetique_sans_valeur_manquante() -> None:
+    """Aucune valeur manquante : l'exemple ne dépend pas de l'imputation."""
+    assert SyntheticRequest.from_training(SYNTHETIC_TRAIN).frame.notna().all().all()
+
+
+def test_exemple_synthetique_n_expose_aucun_identifiant_reel() -> None:
+    """Index neutre (0, sans nom) : aucun identifiant de demande, réel ou non, n'est repris."""
+    frame = SyntheticRequest.from_training(SYNTHETIC_TRAIN).frame
+    assert list(frame.index) == [0]
+    assert frame.index.name is None
+
+
+def test_exemple_synthetique_accepte_par_le_modele(
+    scoring_model: tuple[CreditScoringModel, pd.DataFrame],
+) -> None:
+    """Le modèle servi accepte l'exemple tel quel : probabilité, classe au seuil et seuil."""
+    model, X = scoring_model
+    output = model.predict(None, SyntheticRequest.from_training(X).frame)
+    assert len(output) == 1
+    assert 0.0 <= output["probability"].iloc[0] <= 1.0
+    assert output["prediction"].iloc[0] in (0, 1)
+
+
+def test_exemple_synthetique_refuse_un_train_vide() -> None:
+    """Aucune demande : pas de valeur typique à calculer, erreur explicite."""
+    with pytest.raises(ValueError, match="aucune demande"):
+        SyntheticRequest.from_training(SYNTHETIC_TRAIN.iloc[0:0])
+
+
+def test_exemple_synthetique_refuse_un_train_sans_variable() -> None:
+    """Aucune variable : erreur qui le dit (et non « aucune demande »)."""
+    with pytest.raises(ValueError, match="aucune variable"):
+        SyntheticRequest.from_training(SYNTHETIC_TRAIN[[]])
+
+
+def test_exemple_synthetique_refuse_une_variable_entierement_manquante() -> None:
+    """Variable sans aucune valeur observée : erreur qui nomme la variable."""
+    train = SYNTHETIC_TRAIN.assign(EXT_SOURCE_1=np.nan)
+    with pytest.raises(ValueError, match="EXT_SOURCE_1"):
+        SyntheticRequest.from_training(train)

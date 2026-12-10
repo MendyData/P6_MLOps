@@ -8,6 +8,7 @@ Règle de décision : prédire 1 (refus) si P(TARGET = 1) >= seuil.
 Classes :
 - BusinessCost : coût métier, courbe de coût, seuil optimal, politique sans modèle ;
 - ScoreEvaluator : toutes les métriques du projet à un seuil donné ;
+- CohortReport : mesures par type de contrat, genre et tranche d'âge ;
 - Preprocessing : prétraitement appris dans le pipeline, noms des colonnes one-hot ;
 - PipelineFitting : entraînement d'un pipeline, arrêt anticipé de LightGBM ;
 - CrossValidation : plis, sous-échantillonnage, validation croisée out-of-fold, erreur-type ;
@@ -63,6 +64,19 @@ EARLY_STOPPING_ROUNDS = 200
 # Part des données d'entraînement réservée à l'arrêt anticipé (tirage stratifié)
 EARLY_STOPPING_FRACTION = 0.1
 
+# Rapport par cohorte (CohortReport) : variable source de chaque dimension
+AGE_COLUMN = "DAYS_BIRTH"
+COHORT_COLUMNS = {"type_contrat": "NAME_CONTRACT_TYPE", "genre": "CODE_GENDER", "tranche_age": AGE_COLUMN}
+# Tranches d'âge : bornes basses en années (la dernière tranche est ouverte) et libellés
+AGE_BAND_EDGES = (30, 40, 50, 60)
+AGE_BAND_LABELS = ("moins de 30 ans", "30 à 39 ans", "40 à 49 ans", "50 à 59 ans", "60 ans et plus")
+DAYS_PER_YEAR = 365.25
+# Cohorte des valeurs manquantes (genre XNA rendu manquant par la préparation, âge absent)
+UNKNOWN_COHORT = "inconnu"
+# Effectif minimal d'une cohorte pour calculer son AUC : en dessous, avec environ 8 % de défauts,
+# moins d'une dizaine de défauts rendrait l'AUC trop instable pour être lue
+MIN_COHORT_AUC_SIZE = 100
+
 # Étiquettes (0/1) ou probabilités : tableau numpy, série pandas ou liste
 Vector = npt.ArrayLike
 # Plis de validation croisée : couples (indices d'entraînement, indices de validation)
@@ -80,12 +94,37 @@ class BusinessCost:
     cost_fp : coût d'un bon client refusé (FP, marge perdue). Valeurs par défaut : COST_FN et
     COST_FP de la configuration (variables d'environnement, 10 et 1).
 
-    Les deux contrôles d'entrée (validated_probabilities, require_both_classes) sont publics :
-    ScoreEvaluator les réutilise, ce qui garde une seule définition de ce qu'est une entrée valide.
+    Les contrôles d'entrée (validated_probabilities, validated_binary, require_same_length,
+    require_both_classes) sont publics : ScoreEvaluator et CohortReport les réutilisent, ce qui
+    garde une seule définition de ce qu'est une entrée valide.
     """
 
     cost_fn: float = COST_FN
     cost_fp: float = COST_FP
+
+    @staticmethod
+    def validated_binary(values: Vector, name: str = "étiquettes") -> npt.NDArray[np.int64]:
+        """Étiquettes ou décisions sous forme d'entiers 0/1, après contrôle des valeurs.
+
+        Entiers, flottants (0.0, 1.0) et booléens sont acceptés. Une autre valeur (2, -1, NaN)
+        ne serait comptée ni en FN ni en FP : le coût, donc le seuil choisi, serait faux sans
+        alerte. ``name`` nomme la donnée dans le message d'erreur.
+        """
+        array = np.asarray(values)
+        invalid = ~np.isin(array, (0, 1))
+        if invalid.any():
+            examples = pd.unique(pd.Series(array[invalid].ravel()))[:5].tolist()
+            raise ValueError(
+                f"{name} hors de {{0, 1}} : {int(invalid.sum())} valeur(s), par exemple {examples}"
+            )
+        return array.astype(np.int64)
+
+    @staticmethod
+    def require_same_length(**arrays: npt.NDArray[np.generic]) -> None:
+        """Refuse des tableaux de longueurs différentes : ils doivent décrire les mêmes demandes."""
+        lengths = {name: len(array) for name, array in arrays.items()}
+        if len(set(lengths.values())) > 1:
+            raise ValueError(f"longueurs différentes : {lengths}")
 
     @staticmethod
     def validated_probabilities(proba: Vector) -> npt.NDArray[np.float64]:
@@ -121,27 +160,59 @@ class BusinessCost:
 
         Coût total = cost_fn x FN + cost_fp x FP ; coût moyen = coût total / nombre d'observations.
         FN : client en difficulté (TARGET = 1) prédit 0 ; FP : bon client (TARGET = 0) prédit 1.
+        Une étiquette hors de {0, 1} ne serait comptée ni en FN ni en FP mais resterait au
+        dénominateur : elle est refusée, comme des longueurs différentes.
         """
-        tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+        labels = self.validated_binary(y_true, "étiquettes")
+        decisions = self.validated_binary(y_pred, "décisions")
+        self.require_same_length(etiquettes=labels, decisions=decisions)
+        tn, fp, fn, tp = confusion_matrix(labels, decisions, labels=[0, 1]).ravel()
         total = self.cost_fn * fn + self.cost_fp * fp
         return {
             "cost_total": float(total),
-            "cost_mean": float(total / np.size(y_true)),
+            "cost_mean": float(total / len(labels)),
             "fn": int(fn),
             "fp": int(fp),
             "tn": int(tn),
             "tp": int(tp),
         }
 
+    def per_application_costs(self, y_true: Vector, y_pred: Vector) -> npt.NDArray[np.float64]:
+        """Coût de chaque demande : cost_fn pour un FN, cost_fp pour un FP, 0 sinon.
+
+        Leur moyenne est le coût moyen de ``compute`` ; leur dispersion mesure le bruit de ce
+        coût moyen (voir ``cost_std``).
+        """
+        labels = self.validated_binary(y_true, "étiquettes")
+        decisions = self.validated_binary(y_pred, "décisions")
+        self.require_same_length(etiquettes=labels, decisions=decisions)
+        costs: npt.NDArray[np.float64] = np.zeros(len(labels), dtype=np.float64)
+        costs[(labels == 1) & (decisions == 0)] = self.cost_fn  # FN : défaut accepté
+        costs[(labels == 0) & (decisions == 1)] = self.cost_fp  # FP : bon client refusé
+        return costs
+
+    def cost_std(self, y_true: Vector, y_pred: Vector) -> float:
+        """Écart-type corrigé (ddof = 1) du coût par demande.
+
+        Il fixe l'erreur-type d'un coût moyen sur n demandes (écart-type / racine(n)) et donc
+        la tolérance de la garde de promotion sur l'écart OOF / évaluation (décision D7).
+        """
+        costs = self.per_application_costs(y_true, y_pred)
+        if len(costs) < 2:
+            raise ValueError(f"écart-type du coût indéfini : au moins deux demandes attendues ({len(costs)})")
+        return float(np.std(costs, ddof=1))
+
     def curve(
         self, y_true: Vector, proba: Vector, thresholds: npt.NDArray[np.float64] = THRESHOLDS
     ) -> pd.DataFrame:
         """Coût métier pour chaque seuil (FN et FP comptés directement, sans boucle sur sklearn).
 
-        Lève ValueError si une probabilité est NaN ou hors de [0, 1].
+        Lève ValueError si une étiquette est hors de {0, 1}, si une probabilité est NaN ou hors
+        de [0, 1], ou si étiquettes et probabilités n'ont pas la même longueur.
         """
-        labels = np.asarray(y_true)
+        labels = self.validated_binary(y_true, "étiquettes")
         scores = self.validated_probabilities(proba)
+        self.require_same_length(etiquettes=labels, probabilites=scores)
         pos, neg = scores[labels == 1], scores[labels == 0]
         # Pour un seuil t : FN = positifs avec p < t ; FP = négatifs avec p >= t
         fn = np.searchsorted(np.sort(pos), thresholds, side="left")
@@ -196,12 +267,14 @@ class ScoreEvaluator:
           demande n'est acceptée) ;
         - coût métier total et moyen.
 
-        Lève ValueError si le jeu ne contient qu'une seule classe ou si une probabilité est
-        invalide (NaN ou hors de [0, 1]).
+        Lève ValueError si une étiquette est hors de {0, 1}, si le jeu ne contient qu'une seule
+        classe, si une probabilité est invalide (NaN ou hors de [0, 1]) ou si étiquettes et
+        probabilités n'ont pas la même longueur.
         """
-        labels = np.asarray(y_true)
+        labels = BusinessCost.validated_binary(y_true, "étiquettes")
         BusinessCost.require_both_classes(labels)
         scores = BusinessCost.validated_probabilities(proba)
+        BusinessCost.require_same_length(etiquettes=labels, probabilites=scores)
         y_pred = (scores >= threshold).astype(int)
         metrics: dict[str, float | int] = {
             "roc_auc": float(roc_auc_score(labels, scores)),
@@ -230,6 +303,118 @@ class ScoreEvaluator:
         if not accepted.any():
             return float("nan")
         return float(np.mean(labels[accepted]))
+
+
+@dataclass(frozen=True)
+class CohortReport:
+    """Mesures du modèle par cohorte : type de contrat, genre et tranche d'âge.
+
+    Le genre est une variable du modèle (décision D5) : ce rapport vérifie que la décision ne
+    pénalise pas une cohorte sans raison visible dans les défauts réels. Pour chaque cohorte :
+    effectif, taux de défaut réel, ROC-AUC (si les deux classes sont présentes et l'effectif
+    atteint ``min_auc_size``, sinon NaN), coût moyen, taux de refus, taux de défaut parmi les
+    demandes acceptées, rappel et précision (NaN quand ils ne sont pas définis, jamais zéro).
+    Une valeur manquante de la variable de cohorte est rangée dans la cohorte « inconnu ».
+
+    Lecture : un écart entre cohortes décrit le comportement du modèle, il ne prouve ni une
+    discrimination ni son absence ; les petites cohortes ont des mesures très bruitées.
+    """
+
+    business_cost: BusinessCost = field(default_factory=BusinessCost)
+    min_auc_size: int = MIN_COHORT_AUC_SIZE
+
+    def __post_init__(self) -> None:
+        """Refuse un effectif minimal qui ne permet pas de calculer une AUC."""
+        if self.min_auc_size < 2:
+            raise ValueError(f"min_auc_size invalide : {self.min_auc_size} (au moins 2 demandes attendues)")
+
+    @staticmethod
+    def age_band(days_birth: pd.Series) -> pd.Series:
+        """Tranche d'âge de chaque demande ; âge = -DAYS_BIRTH / 365,25 (jours avant la demande).
+
+        DAYS_BIRTH positif ou nul (âge négatif ou nul) est une donnée invalide : ValueError,
+        plutôt qu'un classement silencieux dans « moins de 30 ans ».
+        """
+        invalid = int((days_birth >= 0).sum())  # NaN : comparaison fausse, rangé dans « inconnu »
+        if invalid:
+            raise ValueError(f"{AGE_COLUMN} positif ou nul pour {invalid} demande(s) : âge invalide")
+        age = -days_birth.astype(np.float64) / DAYS_PER_YEAR
+        edges = [-np.inf, *AGE_BAND_EDGES, np.inf]
+        # right=False : 30,0 ans exactement appartient à « 30 à 39 ans »
+        bands = pd.cut(age, bins=edges, right=False, labels=list(AGE_BAND_LABELS))
+        return bands.astype(object).where(bands.notna(), UNKNOWN_COHORT)
+
+    def table(self, features: pd.DataFrame, y_true: Vector, proba: Vector, threshold: float) -> pd.DataFrame:
+        """Une ligne par cohorte, indexée par (dimension, cohorte), au seuil de décision donné.
+
+        ``y_true`` et ``proba`` peuvent être des tableaux (même ordre que ``features``) ou des
+        Series : une Series doit alors porter exactement l'index de ``features``, sinon les
+        cohortes mélangeraient les demandes sans alerte.
+        """
+        missing = [column for column in COHORT_COLUMNS.values() if column not in features.columns]
+        if missing:
+            raise ValueError(f"variables de cohorte absentes : {missing}")
+        if len(features) == 0:
+            raise ValueError("aucune demande : pas de cohorte à mesurer")
+        for name, values in (("étiquettes", y_true), ("probabilités", proba)):
+            if isinstance(values, pd.Series) and not values.index.equals(features.index):
+                raise ValueError(f"index des {name} différent de celui des variables : demandes non alignées")
+        labels = BusinessCost.validated_binary(y_true, "étiquettes")
+        scores = BusinessCost.validated_probabilities(proba)
+        BusinessCost.require_same_length(
+            variables=features.index.to_numpy(), etiquettes=labels, probabilites=scores
+        )
+        decisions = (scores >= threshold).astype(np.int64)
+        rows = []
+        for dimension, (cohorts, order) in self._cohorts(features).items():
+            for cohort in order:
+                mask = cohorts == cohort
+                if mask.any():
+                    rows.append(
+                        {
+                            "dimension": dimension,
+                            "cohorte": cohort,
+                            **self._metrics(labels[mask], scores[mask], decisions[mask]),
+                        }
+                    )
+        return pd.DataFrame(rows).set_index(["dimension", "cohorte"])
+
+    @classmethod
+    def _cohorts(cls, features: pd.DataFrame) -> dict[str, tuple[npt.NDArray[np.object_], list[str]]]:
+        """Cohorte de chaque demande par dimension, et ordre d'affichage des cohortes."""
+        result = {}
+        for dimension, column in COHORT_COLUMNS.items():
+            if column == AGE_COLUMN:
+                cohorts = cls.age_band(features[column]).to_numpy()
+                known = list(AGE_BAND_LABELS)
+            else:
+                values = features[column]
+                cohorts = values.astype(object).where(values.notna(), UNKNOWN_COHORT).astype(str).to_numpy()
+                known = sorted(set(cohorts) - {UNKNOWN_COHORT})
+            result[dimension] = (cohorts, [*known, UNKNOWN_COHORT])
+        return result
+
+    def _metrics(
+        self, labels: npt.NDArray[np.int64], scores: npt.NDArray[np.float64], decisions: npt.NDArray[np.int64]
+    ) -> dict[str, float | int]:
+        """Mesures d'une cohorte (voir la docstring de la classe)."""
+        defaults, refusals = labels == 1, decisions == 1
+        true_positives = int((defaults & refusals).sum())
+        both_classes = len(np.unique(labels)) == 2
+        return {
+            "effectif": len(labels),
+            "taux_defaut": float(defaults.mean()),
+            "roc_auc": (
+                float(roc_auc_score(labels, scores))
+                if both_classes and len(labels) >= self.min_auc_size
+                else float("nan")
+            ),
+            "cout_moyen": float(self.business_cost.per_application_costs(labels, decisions).mean()),
+            "taux_refus": float(refusals.mean()),
+            "taux_defaut_acceptes": float(defaults[~refusals].mean()) if (~refusals).any() else float("nan"),
+            "rappel": true_positives / int(defaults.sum()) if defaults.any() else float("nan"),
+            "precision": true_positives / int(refusals.sum()) if refusals.any() else float("nan"),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -383,7 +568,7 @@ class CVResult:
         tous les plis de la même façon ; la dispersion entre plis ne la voit pas et sous-estime
         donc un peu l'incertitude du coût. Elle suffit pour comparer des variantes entre elles.
         """
-        labels = np.asarray(y)
+        labels = self._labels(y)
         threshold, _ = self.business_cost.best_threshold(labels, self.oof)
         costs = [
             self.business_cost.compute(labels[idx], (self.oof[idx] >= threshold).astype(int))["cost_mean"]
@@ -397,9 +582,10 @@ class CVResult:
         Les écarts-types entre plis sont corrigés (ddof = 1), comme l'erreur-type ; cv_cost_se,
         erreur-type du coût moyen entre plis, mesure le bruit de l'estimation OOF.
         """
-        threshold, _ = self.business_cost.best_threshold(y, self.oof)
-        metrics = ScoreEvaluator(self.business_cost).evaluate(y, self.oof, threshold)
-        fold_costs = self.fold_costs(y)
+        labels = self._labels(y)
+        threshold, _ = self.business_cost.best_threshold(labels, self.oof)
+        metrics = ScoreEvaluator(self.business_cost).evaluate(labels, self.oof, threshold)
+        fold_costs = self.fold_costs(labels)
         metrics.update(
             {
                 "cv_auc_mean": float(np.mean(self.fold_auc)),
@@ -413,6 +599,16 @@ class CVResult:
         if self.best_iterations:
             metrics["best_iteration_mean"] = float(np.mean(self.best_iterations))
         return metrics
+
+    def _labels(self, y: Vector) -> npt.NDArray[np.generic]:
+        """Étiquettes du train, refusées si elles ne correspondent pas aux probabilités OOF.
+
+        Des étiquettes d'un autre jeu (holdout, sous-échantillon) donneraient des coûts par pli
+        calculés sur de mauvaises positions, sans erreur visible.
+        """
+        labels = np.asarray(y)
+        BusinessCost.require_same_length(etiquettes=labels, probabilites_oof=self.oof)
+        return labels
 
 
 class CrossValidation:

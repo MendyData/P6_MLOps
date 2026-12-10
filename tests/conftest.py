@@ -15,6 +15,10 @@ from pathlib import Path
 # en intégration continue, où .env n'existe pas. Ce sont les valeurs par défaut du projet.
 os.environ["COST_FN"] = "10"
 os.environ["COST_FP"] = "1"
+# Moteur de rendu sans fenêtre pour matplotlib : Tk (moteur par défaut sous Windows) échoue par
+# intermittence (init.tcl introuvable) dans les tests qui tracent des graphiques. setdefault
+# laisse prévaloir un choix explicite de l'utilisateur.
+os.environ.setdefault("MPLBACKEND", "Agg")
 
 import numpy as np
 import pandas as pd

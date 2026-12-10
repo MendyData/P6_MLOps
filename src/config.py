@@ -129,16 +129,24 @@ COST_FP = PROJECT_ENVIRONMENT.read_cost("COST_FP", 1.0)  # bon client refusé (m
 
 # ROC-AUC du premier du challenge Kaggle : au-delà, suspecter une fuite ou un surapprentissage
 AUC_SUSPICION_THRESHOLD = 0.82
-# Écart toléré entre coût moyen OOF et coût moyen du jeu d'évaluation (environ 10 % du coût
-# observé, 0,48) : au-delà, instabilité ou fuite à expliquer avant toute promotion.
-# Hypothèse à confronter à la dispersion du coût entre plis (métrique cv_cost_std de chaque run).
-MAX_OOF_HOLDOUT_COST_GAP = 0.05
+# Tolérance de l'écart entre coût moyen OOF et coût moyen du jeu d'évaluation, en nombre
+# d'erreurs-types de cet écart : 3 x écart-type du coût par demande x racine(1/n_train +
+# 1/n_évaluation). Elle suit la taille des deux jeux au lieu d'une valeur fixe : environ 0,021
+# sur les effectifs du projet (246 008 et 61 503 demandes, écart-type 1,57). Au-delà,
+# instabilité ou fuite à expliquer avant toute promotion. Les deux estimations ne sont pas
+# indépendantes (seuil choisi sur l'OOF) : la tolérance est un ordre de grandeur, pas un test.
+COST_GAP_SE_MULTIPLIER = 3
 # Marge d'équivalence pratique, fixée avant toute expérience : deux coûts moyens à moins de 1 %
 # l'un de l'autre (environ 0,005 par demande) sont jugés équivalents. Elle sert aux choix entre
 # solutions de rechange où un second critère a une valeur propre (algorithme plus rapide à
 # optimiser, probabilités mieux calibrées) et à la garde de promotion du registre. Ordre de
 # grandeur : l'optimisation des hyperparamètres gagne environ 2 % de coût.
 COST_EQUIVALENCE_MARGIN = 0.01
+# Choix de l'algorithme parmi les modèles équivalents (notebook 03, partie 2) : le moins coûteux,
+# sauf si un autre s'entraîne au moins 1,5 fois plus vite. Les temps d'entraînement varient d'une
+# exécution à l'autre ; un ratio net rend le choix déterministe (LightGBM a été 2,3 et 2,9 fois
+# plus rapide que HistGradientBoosting lors des exécutions des 7 et 8 décembre 2026).
+MIN_SPEEDUP_RATIO = 1.5
 
 # --- MLflow ---------------------------------------------------------------
 # Les notebooks parlent au serveur de suivi MLflow en HTTP (scripts/start_mlflow_server.ps1).

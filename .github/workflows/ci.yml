@@ -1,6 +1,6 @@
 # Intégration continue : chaque modification du code passe quatre contrôles bloquants.
 #
-#   1. Qualité du code        : ruff (règles et formatage), mypy strict sur src/ et scripts/, verrou uv à jour,
+#   1. Qualité du code        : ruff (règles, notebooks compris ; formatage), mypy strict sur src/ et scripts/, verrou uv à jour,
 #                               requirements.txt identique à l'export du verrou.
 #   2. Tests et couverture    : confidentialité des notebooks, tests unitaires, métier, MLflow
 #                               (base PostgreSQL jetable) et SHAP sur données synthétiques,
@@ -90,7 +90,7 @@ jobs:
         run: uv sync --locked
 
       - name: Ruff (règles)
-        run: uv run ruff check src scripts tests --output-format github
+        run: uv run ruff check src scripts tests notebooks --output-format github
 
       - name: Ruff (formatage)
         run: uv run ruff format --check src scripts tests

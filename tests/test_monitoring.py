@@ -90,3 +90,21 @@ def test_le_psi_est_la_somme_des_contributions() -> None:
 def test_lecture_des_seuils_usuels(psi: float, level: str) -> None:
     """Seuils usuels : 0,1 et 0,25 (bornes incluses dans la classe inférieure)."""
     assert PopulationStability.level(psi) == level
+
+
+@pytest.mark.parametrize(
+    ("reference", "current", "population"),
+    [
+        (pd.Series([], dtype=float), pd.Series([1.0, 2.0]), "référence"),
+        (pd.Series([1.0, 2.0]), pd.Series([], dtype=float), "courante"),
+        (pd.Series([np.nan, np.nan]), pd.Series([1.0, 2.0]), "référence"),
+        (pd.Series(["a", "b"]), pd.Series([None, None], dtype=object), "courante"),
+    ],
+    ids=["reference_vide", "courante_vide", "reference_manquante", "courante_manquante"],
+)
+def test_psi_refuse_une_population_vide_ou_entierement_manquante(
+    reference: pd.Series, current: pd.Series, population: str
+) -> None:
+    """Sans aucune valeur observée, les parts n'ont pas de sens : erreur qui nomme la population."""
+    with pytest.raises(ValueError, match=population):
+        PSI.index(reference, current)

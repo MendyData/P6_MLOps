@@ -14,20 +14,29 @@ fait sous Windows.
 
 - **Modèle servi** : `CreditScoringModel` (`src/modeling/predict.py`), un `mlflow.pyfunc` qui
   embarque le pipeline complet et le seuil, et renvoie `probability`, `prediction` et `threshold`.
-  Il est journalisé avec `code_paths=src` et une signature ; l'entrée est le vecteur des
-  variables déjà calculées.
+  Il est journalisé avec `code_paths=src`, une signature et un exemple d'entrée construits sur
+  une demande synthétique (`SyntheticRequest` : médianes, arrondies pour les variables entières,
+  et modalités les plus fréquentes du train), pour ne publier aucune demande réelle avec le
+  modèle ; la signature exige toutes les variables et accepte les valeurs manquantes. L'entrée
+  est le vecteur des variables déjà calculées.
 - **Registre** (`ModelRegistryManager`, `src/modeling/registry.py`) : enregistrement idempotent
   du run final, tags de documentation (seuil, coûts, performances, données, commit), alias
   `candidate` puis `champion` ; les stages, dépréciés depuis MLflow 2.9, ne sont pas utilisés.
 - **Garde de promotion** (`PromotionGuard`) : AUC holdout sous 0,82, serving attesté, coût
-  inférieur à la meilleure politique sans modèle, écart OOF / holdout d'au plus 0,05, code commité,
+  inférieur à la meilleure politique sans modèle, écart OOF / holdout sous trois erreurs-types
+  (`COST_GAP_SE_MULTIPLIER` x écart-type du coût par demande x racine(1/n_train + 1/n_évaluation),
+  environ 0,021 sur les effectifs du projet ; tags absents : refus). Cette tolérance mesure le
+  bruit d'échantillonnage : elle ne détecte qu'un écart supérieur à environ 4 % du coût, et un
+  optimisme plus faible du coût OOF (sélection sur les mêmes plis) passe inaperçu. Code et
+  notebook commités,
   et face au champion en place : mêmes données et mêmes coûts, coût OOF au plus 1 % au-dessus de
   celui du champion (`COST_EQUIVALENCE_MARGIN`, marge d'équivalence pratique fixée à l'avance,
   la même que pour le choix de l'algorithme, ADR-0003). La marge ne dépend pas du candidat :
   une version instable n'obtient pas une tolérance plus large ; la référence étant le champion
   en place, des promotions successives dans la marge pourraient dégrader le coût de proche en
   proche (limite connue, visible dans l'historique des versions). Un refus est consigné sur la
-  version.
+  version ; les paramètres effectifs de la garde (tags `garde_*`) sont écrits sur la version
+  examinée, promue ou refusée.
 - **Serving** : `mlflow models serve --env-manager local` sur `127.0.0.1:5001`, démarré et arrêté
   par `ScoringServer` (`src/modeling/serving.py`) : port déjà occupé refusé avant le lancement
   (le serveur d'une exécution interrompue répondrait à la place du modèle demandé), arrêt sur
@@ -36,7 +45,8 @@ fait sous Windows.
   tête du PATH du serveur (sans quoi « [WinError 2] » depuis un noyau Jupyter lancé par un
   éditeur). Test réel de démarrage dans `tests/test_serving.py`, exécuté aussi sous Windows en CI.
 - **Contrôles du serving** (notebook 04) : format, identité des probabilités et décisions avec le
-  notebook 03, application du seuil, rejet d'une requête incomplète.
+  notebook 03, application du seuil, rejet d'une requête incomplète (HTTP 400, variable absente
+  nommée dans le message).
 - **Précision des requêtes** : le corps des requêtes `/invocations` (format `dataframe_split`) est
   écrit par `ScoringServer.request_body`, qui passe par les flottants Python : `json` les écrit
   sous leur forme la plus courte relue à l'identique, une valeur manquante devient `null` et une

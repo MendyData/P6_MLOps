@@ -137,7 +137,8 @@ uv run python scripts/notebook_privacy.py --redact (Get-ChildItem notebooks\*.ip
 - **Modèles comparés** : référence triviale, régression logistique, forêt aléatoire,
   HistGradientBoosting, LightGBM et perceptron multicouche (activations ReLU et tanh comparées).
   Les modèles à moins de 1 % du meilleur coût out-of-fold (`COST_EQUIVALENCE_MARGIN`) sont jugés
-  équivalents ; le plus rapide à entraîner est optimisé.
+  équivalents ; le moins coûteux est optimisé, sauf si un autre s'entraîne au moins 1,5 fois plus
+  vite (`MIN_SPEEDUP_RATIO`), ce qui rend le choix indépendant des petites variations de temps.
 - **Déséquilibre des classes** : aucune correction, pondération (`class_weight`) et
   sous-échantillonnage limité aux plis d'entraînement sont comparés ; à moins de 1 % du meilleur
   coût, l'option aux probabilités les mieux calibrées (Brier) est retenue.
@@ -241,7 +242,8 @@ Le notebook 04 :
    l'application du seuil enregistré et le rejet d'une requête incomplète ;
 3. promeut la version en `champion` par `ModelRegistryManager.promote`, sous le contrôle d'une
    garde : ROC-AUC non suspecte, serving validé, coût inférieur à la meilleure politique triviale,
-   écart de coût out-of-fold / holdout d'au plus 0,05, code commité et, face au champion en place,
+   écart de coût out-of-fold / holdout sous trois erreurs-types de cet écart (environ 0,021),
+   code et notebook commités et, face au champion en place,
    mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle)
    et coût out-of-fold au plus 1 % au-dessus du sien (marge d'équivalence pratique
    `COST_EQUIVALENCE_MARGIN`, fixée à l'avance). Le champion remplacé est noté

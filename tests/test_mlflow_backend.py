@@ -105,7 +105,7 @@ class TestReadBackendUri:
 
     def test_absente_partout(self, tmp_path: Path) -> None:
         """Ni fichier ni variable : erreur explicite."""
-        with pytest.raises(MissingBackendUriError):
+        with pytest.raises(MissingBackendUriError, match="n'est pas définie"):
             BackendStoreUri.from_env_file(tmp_path / ".env", {})
 
 

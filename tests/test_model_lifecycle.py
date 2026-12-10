@@ -19,12 +19,18 @@ import numpy as np
 import pandas as pd
 import pytest
 from mlflow import MlflowClient
+from mlflow.exceptions import MlflowException
 from mlflow.models import infer_signature
 from mlflow.pyfunc import scoring_server
 from sklearn.pipeline import Pipeline
 
-from src.modeling.predict import CreditScoringModel
-from src.modeling.registry import CANDIDATE_ALIAS, CHAMPION_ALIAS, ModelRegistryManager
+from src.modeling.predict import CreditScoringModel, SyntheticRequest
+from src.modeling.registry import (
+    CANDIDATE_ALIAS,
+    CHAMPION_ALIAS,
+    GUARD_PARAMETER_TAGS,
+    ModelRegistryManager,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -49,11 +55,13 @@ def _log_scoring_model(
 ) -> tuple[str, str, pd.DataFrame, CreditScoringModel]:
     """Journalise le modèle de scoring comme le notebook 03.
 
+    Signature et exemple construits sur la demande synthétique (aucune demande réelle) : toutes
+    les variables sont alors requises, les valeurs manquantes restent acceptées.
     Renvoie l'identifiant du run, l'URI du modèle, les sorties attendues et le modèle journalisé.
     """
     model = CreditScoringModel(pipeline, THRESHOLD, X.dtypes)
     expected = model.predict(None, X)
-    example = X.head(5)
+    example = SyntheticRequest.from_training(X).frame
     with mlflow.start_run() as run:
         mlflow.log_params({"threshold": THRESHOLD, "cost_fn": 10.0, "cost_fp": 1.0})
         mlflow.log_metric("oof_cost_mean", 0.48)
@@ -158,6 +166,11 @@ def test_registre_alias_puis_promotion_controlee(
         "cost_fn": "10.0",
         "cost_fp": "1.0",
         "code_non_commite": "false",
+        "notebook_commite": "true",
+        # Ordres de grandeur du projet : tolérance de l'écart OOF / évaluation ≈ 0,021
+        "oof_cost_sd": "1.57",
+        "n_train": "246008",
+        "n_evaluation": "61503",
     }
     version, created = manager.register_run_model(run_id, model_uri, tags)
     again, created_again = manager.register_run_model(run_id, model_uri, tags)
@@ -170,11 +183,19 @@ def test_registre_alias_puis_promotion_controlee(
     # Seuil documenté sur la version du registre = seuil réellement appliqué par le modèle servi
     documented = tracking.get_model_version(MODEL_NAME, version.version).tags["threshold"]
     assert float(documented) == output["threshold"].iloc[0]
+    # Exemple de requête relu dans le registre, comme le notebook 04 : la demande synthétique
+    example = served.metadata.load_input_example(f"models:/{MODEL_NAME}/{version.version}")
+    expected_example = SyntheticRequest.from_training(X).frame
+    # Relu depuis JSON : mêmes valeurs, types texte éventuellement différents
+    pd.testing.assert_frame_equal(example, expected_example, check_dtype=False)
 
     manager.mark_serving_checked(version.version)
     assert manager.promote(version.version) is None  # premier champion
     aliases = tracking.get_registered_model(MODEL_NAME).aliases
     assert str(aliases[CHAMPION_ALIAS]) == str(version.version) and CANDIDATE_ALIAS not in aliases
+    # Paramètres effectifs de la garde écrits sur la version promue
+    promoted = tracking.get_model_version(MODEL_NAME, version.version).tags
+    assert set(GUARD_PARAMETER_TAGS) <= promoted.keys()
 
 
 def test_requete_incomplete_refusee(
@@ -186,6 +207,27 @@ def test_requete_incomplete_refusee(
     model = mlflow.pyfunc.load_model(model_uri).unwrap_python_model()
     with pytest.raises(ValueError, match="manquantes"):
         model.predict(None, X.drop(columns="AMT_CREDIT"))
+
+
+def test_requete_incomplete_refusee_par_la_signature(
+    tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
+) -> None:
+    """Signature issue de la demande synthétique : variable absente refusée, et nommée."""
+    X, _ = credit_data
+    _, model_uri, _, _ = _log_scoring_model(lgbm_pipeline, X)
+    with pytest.raises(MlflowException, match="AMT_CREDIT"):
+        mlflow.pyfunc.load_model(model_uri).predict(X.drop(columns="AMT_CREDIT"))
+
+
+def test_valeurs_manquantes_acceptees_par_la_signature_sans_serving(
+    tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
+) -> None:
+    """DataFrame pandas avec NaN (qualitative et numérique) : la signature ne le refuse pas."""
+    X, _ = credit_data
+    _, model_uri, _, _ = _log_scoring_model(lgbm_pipeline, X)
+    rows = _rows_with_missing_values(X)
+    output = mlflow.pyfunc.load_model(model_uri).predict(rows)
+    np.testing.assert_array_equal(output["probability"].to_numpy(), lgbm_pipeline.predict_proba(rows)[:, 1])
 
 
 def test_valeurs_manquantes_par_le_decodage_du_serving(

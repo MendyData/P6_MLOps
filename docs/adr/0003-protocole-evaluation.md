@@ -21,8 +21,10 @@ de l'ordre du bruit de la validation croisée.
    - *Choix entre solutions de rechange* (algorithme, traitement du déséquilibre) : des coûts
      OOF à moins de 1 % l'un de l'autre (`COST_EQUIVALENCE_MARGIN`, `src/config.py`) sont jugés
      équivalents et départagés par un second critère qui a une valeur propre (temps
-     d'entraînement, calibration des probabilités). La même marge sert à la garde de promotion
-     du registre (ADR-0009).
+     d'entraînement, calibration des probabilités). Pour l'algorithme, le moins coûteux est
+     retenu, sauf si un autre s'entraîne au moins 1,5 fois plus vite (`MIN_SPEEDUP_RATIO`) :
+     les temps varient d'une exécution à l'autre, et ce ratio net rend le choix déterministe.
+     La même marge sert à la garde de promotion du registre (ADR-0009).
    - *Retrait d'un bloc de variables* : la variante est comparée à la référence pli par pli ; un
      écart d'AUC ou de coût inférieur à une erreur-type de la différence entre plis n'est pas
      distingué du hasard, et le modèle le plus simple l'emporte (règle de l'erreur-type,

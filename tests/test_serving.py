@@ -122,7 +122,7 @@ def test_corps_de_requete_valeurs_manquantes_en_null_et_entiers_conserves() -> N
 
 def test_corps_de_requete_refuse_une_valeur_infinie() -> None:
     """Une valeur infinie n'a pas de forme JSON standard : refus explicite plutôt qu'un null muet."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="JSON"):
         ScoringServer.request_body(pd.DataFrame({"ratio": [np.inf]}))
 
 

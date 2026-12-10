@@ -17,7 +17,7 @@ from kagglehub.exceptions import KaggleApiHTTPError
 
 import src.dataset
 from src.config import COMPETITION, ProjectEnvironment
-from src.dataset import HoldoutSplitter, KaggleDownloader
+from src.dataset import EXPECTED_RAW_FILES, HoldoutSplitter, KaggleDownloader
 from src.features import TableFeatures
 
 
@@ -74,6 +74,12 @@ def _http_error(status_code: int | None) -> KaggleApiHTTPError:
     return KaggleApiHTTPError(f"erreur {status_code}", response=response)
 
 
+def _write_all(directory: Path, content: str = "SK_ID_CURR\n1\n") -> None:
+    """Écrit les 9 fichiers attendus de la compétition dans ``directory``."""
+    for name in EXPECTED_RAW_FILES:
+        (directory / name).write_text(content, encoding="utf-8")
+
+
 def _raise(error: Exception) -> Callable[[Path], None]:
     """Comportement de téléchargement qui lève ``error``."""
 
@@ -87,8 +93,8 @@ def _raise(error: Exception) -> Callable[[Path], None]:
 def test_telechargement_ne_retelecharge_pas_des_fichiers_presents(
     download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """application_train.csv déjà présent : ni authentification ni appel à Kaggle."""
-    (download_sandbox.raw_dir / "application_train.csv").write_text("SK_ID_CURR\n1\n", encoding="utf-8")
+    """Les 9 fichiers déjà présents : ni authentification ni appel à Kaggle."""
+    _write_all(download_sandbox.raw_dir)
     fake = _install_fake(monkeypatch, _raise(AssertionError("téléchargement inattendu")))
 
     assert download_sandbox.downloader.download() == download_sandbox.raw_dir
@@ -102,9 +108,8 @@ def test_telechargement_deplace_les_csv_dans_data_raw(
     (download_sandbox.raw_dir / "application_train.csv").write_text("ancien\n", encoding="utf-8")
 
     def write_files(output_dir: Path) -> None:
-        """Simule l'archive décompressée : deux CSV et un fichier non CSV."""
-        (output_dir / "application_train.csv").write_text("nouveau\n", encoding="utf-8")
-        (output_dir / "bureau.csv").write_text("SK_ID_CURR\n", encoding="utf-8")
+        """Simule l'archive décompressée : les 9 CSV attendus et un fichier non CSV."""
+        _write_all(output_dir, "nouveau\n")
         (output_dir / "LISEZMOI.txt").write_text("ignoré\n", encoding="utf-8")
 
     fake = _install_fake(monkeypatch, write_files)
@@ -115,9 +120,46 @@ def test_telechargement_deplace_les_csv_dans_data_raw(
     ]
     assert download_sandbox.auth_calls == [None]
     assert (download_sandbox.raw_dir / "application_train.csv").read_text(encoding="utf-8") == "nouveau\n"
-    assert (download_sandbox.raw_dir / "bureau.csv").exists()
+    assert all((download_sandbox.raw_dir / name).exists() for name in EXPECTED_RAW_FILES)
     assert not (download_sandbox.raw_dir / "LISEZMOI.txt").exists()
     assert sorted(p.name for p in download_sandbox.competition_dir.iterdir()) == ["LISEZMOI.txt"]
+
+
+def test_neuf_fichiers_attendus() -> None:
+    """Les 9 fichiers de la compétition décrits par le projet (sample_submission non requis)."""
+    assert len(EXPECTED_RAW_FILES) == 9
+    assert {"application_train.csv", "HomeCredit_columns_description.csv"} <= set(EXPECTED_RAW_FILES)
+
+
+def test_telechargement_relance_si_un_fichier_manque(
+    download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """application_train.csv seul présent : le jeu est incomplet, le téléchargement est relancé."""
+    (download_sandbox.raw_dir / "application_train.csv").write_text("SK_ID_CURR\n1\n", encoding="utf-8")
+    fake = _install_fake(monkeypatch, _write_all)
+
+    download_sandbox.downloader.download()
+
+    assert len(fake.calls) == 1
+    assert all((download_sandbox.raw_dir / name).exists() for name in EXPECTED_RAW_FILES)
+
+
+def test_telechargement_incomplet_nomme_les_fichiers_manquants(
+    download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Archive incomplète : erreur explicite qui nomme les fichiers absents, au lieu d'un échec tardif."""
+
+    def write_two(output_dir: Path) -> None:
+        """Simule une archive tronquée : deux fichiers sur neuf."""
+        (output_dir / "application_train.csv").write_text("SK_ID_CURR\n", encoding="utf-8")
+        (output_dir / "bureau.csv").write_text("SK_ID_CURR\n", encoding="utf-8")
+
+    _install_fake(monkeypatch, write_two)
+
+    with pytest.raises(FileNotFoundError, match="7 fichier") as excinfo:
+        download_sandbox.downloader.download()
+    assert "bureau_balance.csv" in str(excinfo.value)
+    assert "application_train.csv" not in str(excinfo.value)
 
 
 def test_telechargement_403_explique_l_acceptation_du_reglement(
@@ -141,7 +183,7 @@ def test_telechargement_propage_les_autres_erreurs_http(
     error = _http_error(status_code)
     _install_fake(monkeypatch, _raise(error))
 
-    with pytest.raises(KaggleApiHTTPError) as excinfo:
+    with pytest.raises(KaggleApiHTTPError, match="erreur") as excinfo:
         download_sandbox.downloader.download()
 
     assert excinfo.value is error

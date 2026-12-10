@@ -22,6 +22,7 @@ rangerait silencieusement avec les valeurs extrêmes. Une valeur non entière ou
 serait tronquée ou bouclée sans erreur par la conversion entière (1,5 -> 1, 300 -> 44 en int8).
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -147,3 +148,46 @@ class CreditScoringModel(PythonModel):
             except (IntCastingNaNError, OverflowError, TypeError, ValueError):
                 return ValueError(f"conversion impossible vers le type {dtype} : {column}")
         return ValueError("conversion impossible vers les types de l'entraînement")
+
+
+@dataclass(frozen=True)
+class SyntheticRequest:
+    """Demande fictive représentative du train, sans aucune donnée de client réel.
+
+    Valeur typique de chaque variable : médiane (hors valeurs manquantes) pour une variable
+    numérique, arrondie à l'entier le plus proche pour une variable entière (moitié vers
+    l'entier pair, numpy.rint) ; modalité la plus fréquente pour une variable qualitative (en
+    cas d'égalité, la première dans l'ordre alphabétique, pour un résultat reproductible).
+    Les types sont ceux de l'entraînement et l'index (0) ne reprend aucun identifiant de demande.
+
+    Elle sert d'exemple d'entrée enregistré avec le modèle (``input_example``) et de requête de
+    démonstration du serving : publier une demande réelle exposerait les données d'un client.
+    Une combinaison de valeurs médianes n'est pas un client réaliste : l'exemple montre le
+    format attendu, pas un cas métier.
+    """
+
+    frame: pd.DataFrame  # une ligne, colonnes et types des variables d'entraînement
+
+    @classmethod
+    def from_training(cls, features: pd.DataFrame) -> "SyntheticRequest":
+        """Construit la demande à partir des variables d'entraînement (``X_train``)."""
+        if features.shape[1] == 0:
+            raise ValueError("variables d'entraînement vides : aucune variable pour construire l'exemple")
+        if len(features) == 0:
+            raise ValueError("variables d'entraînement vides : aucune demande pour construire l'exemple")
+        empty = [str(column) for column in features.columns if features[column].isna().all()]
+        if empty:
+            raise ValueError(
+                f"variable sans aucune valeur observée, pas de valeur typique : {', '.join(empty)}"
+            )
+        values = {column: [cls._typical_value(features[column])] for column in features.columns}
+        return cls(frame=pd.DataFrame(values, columns=features.columns).astype(features.dtypes.to_dict()))
+
+    @staticmethod
+    def _typical_value(values: pd.Series) -> object:
+        """Médiane (arrondie si la variable est entière) ou modalité la plus fréquente."""
+        if pd.api.types.is_bool_dtype(values) or not pd.api.types.is_numeric_dtype(values):
+            # mode() ignore les valeurs manquantes et renvoie les modalités triées
+            return values.mode().iloc[0]
+        median = float(values.median())
+        return np.rint(median) if pd.api.types.is_integer_dtype(values) else median

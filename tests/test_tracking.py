@@ -12,6 +12,11 @@ import pytest
 
 from src.tracking import (
     CODE_MODIFIED_TAG,
+    COMMITTED_NOTEBOOK_STATE,
+    NOTEBOOK_COMMITTED_TAG,
+    NOTEBOOK_SHA_TAG,
+    PROCESSOR_TAG,
+    SYSTEM_TAG,
     TRACKED_CODE_PATHS,
     UNKNOWN,
     NotebookVersionMismatchError,
@@ -158,3 +163,89 @@ def test_run_d_empreinte_inconnue_refuse(tmp_path: Path) -> None:
 def test_refus_de_provenance_est_une_erreur_d_execution() -> None:
     """L'exception dédiée reste une RuntimeError : elle arrête le notebook comme les autres refus."""
     assert issubclass(NotebookVersionMismatchError, RuntimeError)
+
+
+# --- Système et processeur ------------------------------------------------------
+
+
+def test_systeme_et_processeur_dans_les_tags() -> None:
+    """LightGBM déterministe ne garantit l'identité des résultats que sur le même système."""
+    tags = RunProvenance.collect().tags()
+    assert tags[SYSTEM_TAG] != UNKNOWN
+    assert tags[PROCESSOR_TAG] != UNKNOWN
+
+
+def test_systeme_inconnu_par_defaut() -> None:
+    """Une provenance construite sans système ni processeur le dit, au lieu de les inventer."""
+    tags = RunProvenance(git_commit="abc", code_modified=False).tags()
+    assert tags[SYSTEM_TAG] == UNKNOWN and tags[PROCESSOR_TAG] == UNKNOWN
+
+
+# --- Notebook commité ----------------------------------------------------------
+
+
+@pytest.fixture
+def notebook_repo(tmp_path: Path) -> Path:
+    """Dépôt git dont le notebook commité contient une seule cellule de code « x = 1 »."""
+    (tmp_path / "notebooks").mkdir()
+    write_notebook(tmp_path / "notebooks" / "03.ipynb", "x = 1")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "initial")
+    return tmp_path
+
+
+def test_notebook_identique_au_commit(notebook_repo: Path) -> None:
+    """Code du notebook identique à celui du commit : tag « true » et empreinte du notebook."""
+    notebook = notebook_repo / "notebooks" / "03.ipynb"
+    tags = RunProvenance.notebook_tags(notebook, notebook_repo)
+    assert tags == {
+        NOTEBOOK_SHA_TAG: RunProvenance.notebook_fingerprint(notebook),
+        NOTEBOOK_COMMITTED_TAG: COMMITTED_NOTEBOOK_STATE,
+    }
+    assert COMMITTED_NOTEBOOK_STATE == "true"
+
+
+def test_notebook_aux_sorties_seules_modifiees_reste_commite(notebook_repo: Path) -> None:
+    """L'exécution ajoute des sorties : le code, seul comparé, reste celui du commit."""
+    notebook = notebook_repo / "notebooks" / "03.ipynb"
+    cell = nbformat.v4.new_code_cell("x = 1")
+    cell.outputs = [nbformat.v4.new_output("stream", name="stdout", text="1")]
+    nbformat.write(nbformat.v4.new_notebook(cells=[cell]), notebook)
+    assert RunProvenance.notebook_tags(notebook, notebook_repo)[NOTEBOOK_COMMITTED_TAG] == "true"
+
+
+def test_notebook_au_code_modifie_non_commite(notebook_repo: Path) -> None:
+    """Une cellule de code modifiée sans commit : le commit enregistré ne reproduit pas le run."""
+    notebook = write_notebook(notebook_repo / "notebooks" / "03.ipynb", "x = 2")
+    assert RunProvenance.notebook_tags(notebook, notebook_repo)[NOTEBOOK_COMMITTED_TAG] == "false"
+
+
+def test_notebook_absent_du_commit_non_commite(notebook_repo: Path) -> None:
+    """Un notebook jamais commité n'est pas attesté par le commit : « false »."""
+    notebook = write_notebook(notebook_repo / "notebooks" / "04.ipynb", "y = 1")
+    assert RunProvenance.notebook_tags(notebook, notebook_repo)[NOTEBOOK_COMMITTED_TAG] == "false"
+
+
+def test_notebook_hors_depot_etat_inconnu(tmp_path: Path) -> None:
+    """Hors dépôt git, l'état est inconnu : jamais déclaré commité par défaut."""
+    notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
+    tags = RunProvenance.notebook_tags(notebook, tmp_path)
+    assert tags[NOTEBOOK_COMMITTED_TAG] == UNKNOWN
+    assert tags[NOTEBOOK_SHA_TAG] == RunProvenance.notebook_fingerprint(notebook)
+
+
+def test_notebook_hors_du_dossier_du_depot_etat_inconnu(
+    notebook_repo: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Un notebook situé hors du dossier du dépôt ne peut pas être comparé à un commit."""
+    outside = write_notebook(tmp_path_factory.mktemp("ailleurs") / "03.ipynb", "x = 1")
+    assert RunProvenance.notebook_tags(outside, notebook_repo)[NOTEBOOK_COMMITTED_TAG] == UNKNOWN
+
+
+def test_notebook_commite_illisible_etat_inconnu(notebook_repo: Path) -> None:
+    """Version commitée qui n'est pas un notebook valide : état inconnu, pas d'erreur."""
+    (notebook_repo / "notebooks" / "03.ipynb").write_text("pas du JSON", encoding="utf-8")
+    git(notebook_repo, "commit", "-q", "-am", "notebook illisible")
+    notebook = write_notebook(notebook_repo / "notebooks" / "03.ipynb", "x = 1")
+    assert RunProvenance.notebook_tags(notebook, notebook_repo)[NOTEBOOK_COMMITTED_TAG] == UNKNOWN
