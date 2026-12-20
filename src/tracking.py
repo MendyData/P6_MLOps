@@ -9,6 +9,7 @@ empreinte du code du notebook et identité de ce code avec celui du commit.
 import hashlib
 import platform
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -49,6 +50,10 @@ GIT_TIMEOUT_SECONDS = 30
 
 class NotebookVersionMismatchError(RuntimeError):
     """Le run retenu n'a pas été produit par la version actuelle du code du notebook."""
+
+
+class ProvenanceChangedError(RuntimeError):
+    """La provenance a changé pendant l'exécution : le modèle ne correspondrait plus à ses tags."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,29 @@ class RunProvenance:
             PROCESSOR_TAG: self.processor,
             **{f"version_{name}": value for name, value in self.library_versions.items()},
         }
+
+    @classmethod
+    def require_unchanged(cls, recorded: Mapping[str, str], repo_dir: Path = PROJ_ROOT) -> None:
+        """Refuse de poursuivre si la provenance a changé depuis le début de l'exécution.
+
+        Le modèle final emporte une copie du dossier src au moment de sa journalisation,
+        plusieurs heures après le calcul de la provenance en tête du notebook 03. Un commit, une
+        modification du code ou une autre version de bibliothèque entre-temps rendrait les tags
+        du run faux sans alerte : la provenance est recalculée juste avant la journalisation et
+        comparée à celle du run (``recorded`` : les tags de ``tags()``, d'autres tags éventuels
+        en plus sont ignorés).
+
+        Limite : un code déjà non commité au départ (``code_non_commite = true``) peut encore
+        changer sans que ce tag bouge ; la garde de promotion refuse de toute façon ce modèle.
+        """
+        current = cls.collect(repo_dir).tags()
+        changed = [key for key, value in current.items() if recorded.get(key) != value]
+        if changed:
+            details = " ; ".join(f"{key} : {recorded.get(key)!r} -> {current[key]!r}" for key in changed)
+            raise ProvenanceChangedError(
+                f"Provenance modifiée pendant l'exécution ({details}) : relancer le notebook 03 "
+                "depuis le début, sans modifier le dépôt pendant le calcul"
+            )
 
     @classmethod
     def notebook_tags(cls, notebook: Path, repo_dir: Path = PROJ_ROOT) -> dict[str, str]:

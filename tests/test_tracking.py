@@ -17,6 +17,7 @@ from src.tracking import (
     SYSTEM_TAG,
     UNKNOWN,
     NotebookVersionMismatchError,
+    ProvenanceChangedError,
     RunProvenance,
 )
 
@@ -63,6 +64,18 @@ def test_modification_non_commitee(repo: Path, relative_path: str, content: str,
     target.parent.mkdir(exist_ok=True)
     target.write_text(content, encoding="utf-8")
     assert RunProvenance.collect(repo).code_modified is modified
+
+
+def test_provenance_modifiee_pendant_l_execution_refusee(repo: Path) -> None:
+    """Code modifié entre le début du run et la journalisation du modèle : refus qui nomme le tag.
+
+    Les tags propres à l'exécution (nom du run, empreinte du notebook) ne sont pas comparés.
+    """
+    recorded = {**RunProvenance.collect(repo).tags(), "execution": "execution_test"}
+    RunProvenance.require_unchanged(recorded, repo)  # rien n'a changé : aucune erreur
+    (repo / "src" / "module.py").write_text("VALEUR = 2\n", encoding="utf-8")
+    with pytest.raises(ProvenanceChangedError, match=rf"{CODE_MODIFIED_TAG} : 'false' -> 'true'"):
+        RunProvenance.require_unchanged(recorded, repo)
 
 
 def test_hors_depot_git(tmp_path: Path) -> None:
