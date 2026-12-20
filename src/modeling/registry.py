@@ -209,7 +209,7 @@ class PromotionGuard:
     et l'historique des versions permettent de le voir, et chaque promotion reste lancée par
     une personne depuis le notebook 04.
 
-    Tolérance de l'écart OOF / évaluation (décision D7) : ``cost_gap_se_multiplier`` erreurs-
+    Tolérance de l'écart OOF / évaluation (ADR-0009) : ``cost_gap_se_multiplier`` erreurs-
     types de la différence entre deux coûts moyens, soit multiplicateur x écart-type du coût
     par demande x racine(1/n_train + 1/n_évaluation). Elle s'élargit sur de petits jeux, où un
     écart important reste dans le bruit, et se resserre sur de grands jeux. Les deux coûts ne

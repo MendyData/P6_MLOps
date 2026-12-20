@@ -217,6 +217,27 @@ def test_arret_ferme_le_journal_meme_si_le_processus_resiste(
         process.wait()
 
 
+def test_arret_attend_que_le_port_soit_libere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Processus principal arrêté mais port encore écouté (enfant uvicorn) : arrêt non acquis.
+
+    Le port est tenu par le test, comme par un enfant qui survit au processus principal :
+    l'arrêt attend sa libération, puis lève TimeoutExpired à l'échéance, journal fermé.
+    """
+    monkeypatch.setattr(_SleepingServer, "_wait_until_ready", lambda self, timeout: None)
+    server = _sleeping_server(tmp_path)
+    server.start()
+    process = server._process
+    assert process is not None
+    monkeypatch.setattr(serving, "STOP_TIMEOUT_SECONDS", 0.5)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as child:
+        child.bind((server.host, server.port))
+        child.listen()
+        with pytest.raises(subprocess.TimeoutExpired):
+            server.stop()
+    assert process.poll() is not None
+    assert server._log is None
+
+
 @pytest.mark.integration
 def test_serveur_demarre_sans_l_environnement_dans_le_path(tmp_path: Path) -> None:
     """Noyau non activé simulé : le serveur démarre, répond, puis s'arrête avec ses enfants."""

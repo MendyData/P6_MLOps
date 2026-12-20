@@ -29,8 +29,13 @@ class FakeKagglehub:
     calls: list[dict[str, object]] = field(default_factory=list)
 
     def competition_download(self, competition: str, output_dir: str, force_download: bool) -> str:
-        """Simule le téléchargement dans ``output_dir`` et renvoie ce dossier."""
+        """Simule le téléchargement dans ``output_dir`` et renvoie ce dossier.
+
+        Comme kagglehub, refuse un dossier de sortie non vide sans ``force_download``.
+        """
         self.calls.append({"competition": competition, "output_dir": output_dir, "force": force_download})
+        if not force_download and any(Path(output_dir).iterdir()):
+            raise FileExistsError(f"output_dir is not empty: {output_dir}")
         self.behaviour(Path(output_dir))
         return output_dir
 
@@ -134,13 +139,19 @@ def test_neuf_fichiers_attendus() -> None:
 def test_telechargement_relance_si_un_fichier_manque(
     download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """application_train.csv seul présent : le jeu est incomplet, le téléchargement est relancé."""
+    """Jeu incomplet après un premier téléchargement : relance complète, malgré ses restes.
+
+    Le premier téléchargement a laissé un fichier non CSV dans le dossier de la compétition :
+    kagglehub refuse un dossier non vide sans force_download, d'où une relance forcée.
+    """
     (download_sandbox.raw_dir / "application_train.csv").write_text("SK_ID_CURR\n1\n", encoding="utf-8")
+    download_sandbox.competition_dir.mkdir()
+    (download_sandbox.competition_dir / "LISEZMOI.txt").write_text("reste\n", encoding="utf-8")
     fake = _install_fake(monkeypatch, _write_all)
 
     download_sandbox.downloader.download()
 
-    assert len(fake.calls) == 1
+    assert [call["force"] for call in fake.calls] == [True]
     assert all((download_sandbox.raw_dir / name).exists() for name in EXPECTED_RAW_FILES)
 
 

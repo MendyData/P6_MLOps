@@ -39,6 +39,8 @@ STARTUP_TIMEOUT_SECONDS = 120
 STOP_TIMEOUT_SECONDS = 30
 # Délai d'une requête de santé (/ping), en secondes
 PING_TIMEOUT_SECONDS = 2
+# Intervalle entre deux vérifications de la libération du port pendant l'arrêt, en secondes
+PORT_RELEASE_POLL_SECONDS = 0.1
 
 
 class ScoringServerError(RuntimeError):
@@ -141,9 +143,12 @@ class ScoringServer:
 
     def _launch(self, base_env: Mapping[str, str]) -> None:
         """Lance le processus du serveur dans son propre groupe, sorties vers le journal."""
-        # Groupe de processus propre : l'arrêt atteint aussi les processus enfants (uvicorn)
+        # Groupe de processus propre : l'arrêt atteint aussi les processus enfants (uvicorn).
+        # Type déclaré avant le test de plateforme : mypy n'analyse que la branche de la
+        # plateforme où il tourne, et typait sinon le dictionnaire en dict[str, bool] sous Linux.
+        group: dict[str, Any]
         if sys.platform == "win32":
-            group: dict[str, Any] = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         else:
             group = {"start_new_session": True}
         self._process = subprocess.Popen(
@@ -168,19 +173,39 @@ class ScoringServer:
     def stop(self) -> None:
         """Arrête le serveur et ses processus enfants, puis ferme le journal ; sans effet s'il est arrêté.
 
-        Le journal est fermé même si le processus ne s'arrête pas dans le délai : l'erreur
-        subprocess.TimeoutExpired est alors transmise, car le serveur tourne peut-être encore.
+        L'arrêt n'est acquis qu'une fois le port libéré. Sous Linux, le processus principal de
+        MLflow se termine avant son enfant uvicorn, qui répond encore à /ping pendant quelques
+        dixièmes de seconde : attendre le seul processus principal rendait la main trop tôt, et
+        un redémarrage immédiat sur le même port pouvait être refusé comme port occupé.
+
+        Le journal est fermé même si l'arrêt dépasse le délai : l'erreur subprocess.TimeoutExpired
+        est alors transmise, car le serveur tourne peut-être encore.
         """
         process, self._process = self._process, None
         atexit.unregister(self.stop)
         try:
             if process is not None and process.poll() is None:
+                deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
                 self._terminate(process)
                 process.wait(timeout=STOP_TIMEOUT_SECONDS)
+                self._wait_until_port_released(process, deadline)
         finally:
             if self._log is not None:
                 self._log.close()
                 self._log = None
+
+    def _wait_until_port_released(self, process: subprocess.Popen[bytes], deadline: float) -> None:
+        """Attend que plus aucun processus du serveur n'accepte de connexion sur le port.
+
+        Le port libéré est le signal retenu, plutôt que la fin du groupe de processus : un
+        enfant terminé mais pas encore récupéré par le système (processus zombie) compte encore
+        dans son groupe, alors qu'il n'écoute plus. Lève subprocess.TimeoutExpired au-delà de
+        l'échéance commune à tout l'arrêt.
+        """
+        while self.port_in_use():
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(process.args, STOP_TIMEOUT_SECONDS)
+            time.sleep(PORT_RELEASE_POLL_SECONDS)
 
     @staticmethod
     def _terminate(process: subprocess.Popen[bytes]) -> None:

@@ -49,9 +49,14 @@ dev = [
 [tool.ruff]
 line-length = 110
 target-version = "py311"
-# Notebooks analysés (règles) mais non reformatés : ruff format ne vise que src, scripts et
-# tests ; les rapports exécutés sont des sorties, exclues
+# Les rapports exécutés sont des sorties : exclus de l'analyse comme du formatage
 extend-exclude = ["reports"]
+
+[tool.ruff.format]
+# Notebooks analysés (règles) mais jamais reformatés, même par un « ruff format » sans chemin :
+# reformater le 03 changerait l'empreinte de son code (tag notebook_sha), et le notebook 04
+# refuserait alors d'enregistrer le modèle de la dernière exécution
+exclude = ["*.ipynb"]
 
 [tool.ruff.lint]
 # Erreurs, imports, modernisation, bugs probables, simplifications, pylint (avertissements)

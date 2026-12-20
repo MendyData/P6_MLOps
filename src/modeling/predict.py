@@ -150,7 +150,8 @@ class CreditScoringModel(PythonModel):
         return ValueError("conversion impossible vers les types de l'entraînement")
 
 
-@dataclass(frozen=True)
+# eq=False : l'égalité générée comparerait des DataFrame, ce qui lève « truth value ambiguous »
+@dataclass(frozen=True, eq=False)
 class SyntheticRequest:
     """Demande fictive représentative du train, sans aucune donnée de client réel.
 

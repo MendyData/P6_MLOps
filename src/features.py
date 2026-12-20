@@ -174,7 +174,7 @@ class TableFeatures:
         Tous crédits :
         - BUREAU_COUNT, BUREAU_ACTIVE_SHARE (part de crédits actifs)
         - BUREAU_HAS_<TYPE> : détient au moins un crédit du type (BUREAU_CREDIT_TYPES)
-        Crédits actifs (ACTIVE_) et clôturés (CLOSED_) : voir _bureau_status_aggregates
+        Crédits actifs (ACTIVE_) et clôturés (CLOSED_) : voir bureau_status_aggregates
         (sans retard ni dette pour les clôturés, nuls par construction).
         Historique mensuel (bureau_balance, relié par SK_ID_BUREAU) :
         - BB_MONTHS_COUNT     : nombre de mois observés, tous crédits confondus

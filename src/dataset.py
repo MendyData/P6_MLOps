@@ -75,6 +75,12 @@ class KaggleDownloader:
         n'est retéléchargé, sauf avec ``force=True`` ; s'il en manque un, le téléchargement est
         relancé. Après le déplacement, un fichier attendu absent lève FileNotFoundError qui
         nomme les fichiers manquants, au lieu d'un échec tardif dans la préparation.
+
+        Arrivé ici, un téléchargement complet est toujours voulu : kagglehub est donc appelé
+        avec ``force_download=True``. Sans lui, la relance après un téléchargement incomplet
+        échouait : kagglehub refuse un dossier de sortie non vide (FileExistsError), ou, s'il
+        y trouve son marqueur de fin, renvoie ce dossier sans rien télécharger alors que les
+        CSV en ont déjà été déplacés.
         """
         if not force and not self._missing_files():
             return self.raw_dir
@@ -85,7 +91,7 @@ class KaggleDownloader:
             path = kagglehub.competition_download(
                 COMPETITION,
                 output_dir=str(self.competition_dir),
-                force_download=force,
+                force_download=True,
             )
         except KaggleApiHTTPError as e:
             if e.response is not None and e.response.status_code == 403:

@@ -195,7 +195,7 @@ class BusinessCost:
         """Écart-type corrigé (ddof = 1) du coût par demande.
 
         Il fixe l'erreur-type d'un coût moyen sur n demandes (écart-type / racine(n)) et donc
-        la tolérance de la garde de promotion sur l'écart OOF / évaluation (décision D7).
+        la tolérance de la garde de promotion sur l'écart OOF / évaluation (ADR-0009).
         """
         costs = self.per_application_costs(y_true, y_pred)
         if len(costs) < 2:
@@ -309,12 +309,13 @@ class ScoreEvaluator:
 class CohortReport:
     """Mesures du modèle par cohorte : type de contrat, genre et tranche d'âge.
 
-    Le genre est une variable du modèle (décision D5) : ce rapport vérifie que la décision ne
-    pénalise pas une cohorte sans raison visible dans les défauts réels. Pour chaque cohorte :
-    effectif, taux de défaut réel, ROC-AUC (si les deux classes sont présentes et l'effectif
-    atteint ``min_auc_size``, sinon NaN), coût moyen, taux de refus, taux de défaut parmi les
-    demandes acceptées, rappel et précision (NaN quand ils ne sont pas définis, jamais zéro).
-    Une valeur manquante de la variable de cohorte est rangée dans la cohorte « inconnu ».
+    Le genre est une variable du modèle (ADR-0011) : ce rapport met en regard, cohorte par
+    cohorte, les décisions du modèle et les défauts réels, pour repérer les écarts à expliquer.
+    Pour chaque cohorte : effectif, taux de défaut réel, ROC-AUC (si les deux classes sont
+    présentes et l'effectif atteint ``min_auc_size``, sinon NaN), coût moyen, taux de refus,
+    taux de défaut parmi les demandes acceptées, rappel et précision (NaN quand ils ne sont
+    pas définis, jamais zéro). Une valeur manquante de la variable de cohorte est rangée dans
+    la cohorte « inconnu ».
 
     Lecture : un écart entre cohortes décrit le comportement du modèle, il ne prouve ni une
     discrimination ni son absence ; les petites cohortes ont des mesures très bruitées.
@@ -545,7 +546,7 @@ class PipelineFitting:
 # ---------------------------------------------------------------------------
 # Validation croisée avec prédictions out-of-fold
 # ---------------------------------------------------------------------------
-@dataclass
+@dataclass(eq=False)  # champs tableaux : égalité générée ambiguë, donc désactivée
 class CVResult:
     """Résultats d'une validation croisée, avec les coûts métier qui servent à la juger."""
 

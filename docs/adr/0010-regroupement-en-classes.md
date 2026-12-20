@@ -47,7 +47,8 @@ retour arrière. Or ses fichiers sérialisés désignent une fonction par son ch
 - **Avantages** : aucun changement, aucun risque de régression.
 - **Inconvénients** : contraire à la convention du projet ; coûts métier passés à la main dans
   chaque appel.
-- **Raison du rejet** : décision D6 du 8 décembre (restructurer maintenant, avant la relance).
+- **Raison du rejet** : choix du 8 décembre de restructurer maintenant, avant la relance
+  complète des notebooks.
 
 ### Alternative 2 : supprimer l'alias et réenregistrer la version 4
 - **Avantages** : aucun nom hérité dans le module.

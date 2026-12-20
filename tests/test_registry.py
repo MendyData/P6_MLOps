@@ -275,7 +275,7 @@ def test_guard_accepts_same_version_already_champion():
     assert PromotionGuard().refusals(metrics(version="2"), champion=champion) == []
 
 
-# --- Tolérance de l'écart OOF / évaluation (décision D7) ----------------------
+# --- Tolérance de l'écart OOF / évaluation (ADR-0009) ------------------------
 
 
 def test_guard_multiplier_comes_from_configuration():
@@ -327,6 +327,7 @@ def test_guard_rejects_invalid_multiplier(multiplier: float) -> None:
     [
         ("oof_cost_sd", "-0.1"),
         ("oof_cost_sd", "nan"),
+        ("oof_cost_sd", "illisible"),
         ("n_train", "0"),
         ("n_evaluation", "12.5"),
         # Écritures que int() accepterait : un effectif s'écrit en chiffres, sans signe ni espace

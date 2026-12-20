@@ -154,7 +154,7 @@ def test_evaluate_sans_prediction_positive_ne_previent_pas() -> None:
     assert (metrics["precision"], metrics["recall"], metrics["f1"]) == (0.0, 0.0, 0.0)
 
 
-# --- Coût par demande et sa dispersion (tolérance de la garde, décision D7) ------
+# --- Coût par demande et sa dispersion (tolérance de la garde, ADR-0009) -------
 
 
 def test_couts_par_demande_calcul_a_la_main() -> None:
@@ -215,9 +215,13 @@ def test_evaluate_refuse_les_entrees_invalides(y_true, proba, message: str) -> N
 # --- Validations de la courbe de coût -------------------------------------------
 
 
-@pytest.mark.parametrize("labels", [[1, 1, 0, 0, 0, 2], [1, 1, 0, 0, 0, -1]], ids=["deux", "moins_un"])
-def test_cost_curve_refuse_les_etiquettes_hors_de_0_1(labels: list[int]) -> None:
-    """Une étiquette 2 ne serait comptée ni en FN ni en FP : coût et seuil faux sans alerte."""
+@pytest.mark.parametrize(
+    "labels",
+    [[1, 1, 0, 0, 0, 2], [1, 1, 0, 0, 0, -1], [1, 1, 0, 0, 0, np.nan]],
+    ids=["deux", "moins_un", "manquante"],
+)
+def test_cost_curve_refuse_les_etiquettes_hors_de_0_1(labels: list[float]) -> None:
+    """Une étiquette 2 ou manquante ne serait comptée ni en FN ni en FP : coût et seuil faux sans alerte."""
     with pytest.raises(ValueError, match="étiquettes"):
         BusinessCost().curve(labels, PROBA)
 
@@ -367,6 +371,22 @@ def test_cohortes_acceptent_des_series_alignees() -> None:
         COHORT_THRESHOLD,
     )
     pd.testing.assert_frame_equal(table, cohort_table())
+
+
+def test_tranche_d_age_borne_basse_incluse() -> None:
+    """30,0 ans exactement (-10 957,5 jours) appartient à « 30 à 39 ans », un jour de moins non."""
+    bands = CohortReport.age_band(pd.Series([-10_957.5, -10_956.5], name="DAYS_BIRTH"))
+    assert bands.tolist() == ["30 à 39 ans", "moins de 30 ans"]
+
+
+def test_auc_indefinie_pour_une_cohorte_sans_defaut() -> None:
+    """Cohorte assez grande mais d'une seule classe : AUC NaN, au lieu de l'erreur de sklearn."""
+    features = COHORT_FEATURES.assign(NAME_CONTRACT_TYPE=["Cash loans"] * 4 + ["Revolving loans"] * 4)
+    labels = np.array([1, 0, 1, 0, 0, 0, 0, 0])  # « Revolving loans » : 4 demandes, aucun défaut
+    report = CohortReport(BusinessCost(cost_fn=10, cost_fp=1), min_auc_size=2)
+    table = report.table(features, labels, COHORT_PROBA, COHORT_THRESHOLD)
+    assert np.isnan(table.loc[("type_contrat", "Revolving loans"), "roc_auc"])
+    assert not np.isnan(table.loc[("type_contrat", "Cash loans"), "roc_auc"])
 
 
 @pytest.mark.parametrize("days_birth", [0, 100])

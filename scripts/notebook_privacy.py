@@ -246,8 +246,9 @@ class NotebookPrivacy:
         dossier personnel sont remplacés par « ~ » dans toutes les sorties.
         """
         redacted = copy.deepcopy(notebook)
-        positions = sorted(set(cls.individual_cells(redacted)) | set(cls.cells_with_local_paths(redacted)))
-        for i in cls.individual_cells(redacted):
+        individual = cls.individual_cells(redacted)
+        positions = sorted(set(individual) | set(cls.cells_with_local_paths(redacted)))
+        for i in individual:
             redacted["cells"][i]["outputs"] = [
                 nbformat.v4.new_output("stream", name="stdout", text=REDACTION_NOTE)
             ]
@@ -295,16 +296,10 @@ class PrivacyCli:
 
         found = False
         for path in args.paths:
-            notebook = nbformat.read(path, as_version=4)
-            if args.check:
-                positions = sorted(
-                    set(NotebookPrivacy.individual_cells(notebook))
-                    | set(NotebookPrivacy.cells_with_local_paths(notebook))
-                )
-            else:
-                redacted, positions = NotebookPrivacy.redact(notebook)
-                if positions:
-                    PrivacyCli._write(path, redacted)
+            # Contrôle et retrait repèrent les mêmes cellules : le contrôle n'écrit simplement rien
+            redacted, positions = NotebookPrivacy.redact(nbformat.read(path, as_version=4))
+            if positions and args.redact:
+                PrivacyCli._write(path, redacted)
             if positions:
                 found = True
                 action = "à retirer" if args.check else "retirées"
