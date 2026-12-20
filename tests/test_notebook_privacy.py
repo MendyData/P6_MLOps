@@ -3,6 +3,7 @@
 Exécution depuis la racine du projet : uv run pytest tests/test_notebook_privacy.py
 """
 
+import os
 import time
 from pathlib import Path
 
@@ -271,6 +272,27 @@ def test_ligne_de_commande(tmp_path: Path) -> None:
     assert PrivacyCli.main(["--redact", str(path)]) == 0
     assert PrivacyCli.main(["--check", str(path)]) == 0
     assert "114967" not in path.read_text(encoding="utf-8")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["nb.ipynb"]
+
+
+@pytest.mark.parametrize(
+    ("output", "expected_code"),
+    [pytest.param(TOP_INCOMES, 1, id="fuite_trouvee"), pytest.param(AGGREGATE, 0, id="sans_fuite")],
+)
+def test_controle_n_ecrit_rien(tmp_path: Path, output: str, expected_code: int) -> None:
+    """--check ne modifie ni le contenu ni la date de modification, qu'il trouve une fuite ou non.
+
+    La date est d'abord reculée d'un jour : une réécriture, même d'un contenu identique, la
+    remettrait à l'heure courante, quelle que soit la résolution du système de fichiers.
+    """
+    path = tmp_path / "nb.ipynb"
+    nbformat.write(nbformat.v4.new_notebook(cells=[code_cell(output)]), path)
+    one_day_ago_ns = time.time_ns() - 86_400 * 10**9
+    os.utime(path, ns=(one_day_ago_ns, one_day_ago_ns))
+    original = path.read_bytes()
+    assert PrivacyCli.main(["--check", str(path)]) == expected_code
+    assert path.read_bytes() == original
+    assert path.stat().st_mtime_ns == one_day_ago_ns
     assert sorted(p.name for p in tmp_path.iterdir()) == ["nb.ipynb"]
 
 

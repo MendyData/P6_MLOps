@@ -3,7 +3,10 @@
 Exécution depuis la racine du projet : uv run pytest tests/test_tracking.py
 """
 
+import re
 import subprocess
+from collections.abc import Callable
+from importlib.metadata import version
 from pathlib import Path
 
 import nbformat
@@ -66,15 +69,47 @@ def test_modification_non_commitee(repo: Path, relative_path: str, content: str,
     assert RunProvenance.collect(repo).code_modified is modified
 
 
-def test_provenance_modifiee_pendant_l_execution_refusee(repo: Path) -> None:
-    """Code modifié entre le début du run et la journalisation du modèle : refus qui nomme le tag.
+def modify_code(repo: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Code suivi modifié sans commit : le tag code_non_commite passe à « true »."""
+    (repo / "src" / "module.py").write_text("VALEUR = 2\n", encoding="utf-8")
+    return f"{CODE_MODIFIED_TAG} : 'false' -> 'true'"
+
+
+def commit_change(repo: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Nouveau commit : le code reste propre, mais le commit enregistré n'est plus celui du run."""
+    before = git(repo, "rev-parse", "HEAD")
+    (repo / "notes.txt").write_text("note\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "note")
+    return f"git_commit : '{before}' -> '{git(repo, 'rev-parse', 'HEAD')}'"
+
+
+def library_change(repo: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Autre version d'une bibliothèque suivie (uv sync ou installation pendant l'exécution)."""
+    installed = version("lightgbm")
+    monkeypatch.setattr("src.tracking.version", lambda name: "0.0.0" if name == "lightgbm" else version(name))
+    return f"version_lightgbm : '{installed}' -> '0.0.0'"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(modify_code, id="code_modifie"),
+        pytest.param(commit_change, id="nouveau_commit"),
+        pytest.param(library_change, id="version_de_bibliotheque"),
+    ],
+)
+def test_provenance_modifiee_pendant_l_execution_refusee(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, change: Callable[[Path, pytest.MonkeyPatch], str]
+) -> None:
+    """Changement entre le début du run et la journalisation du modèle : refus qui nomme le tag.
 
     Les tags propres à l'exécution (nom du run, empreinte du notebook) ne sont pas comparés.
     """
     recorded = {**RunProvenance.collect(repo).tags(), "execution": "execution_test"}
     RunProvenance.require_unchanged(recorded, repo)  # rien n'a changé : aucune erreur
-    (repo / "src" / "module.py").write_text("VALEUR = 2\n", encoding="utf-8")
-    with pytest.raises(ProvenanceChangedError, match=rf"{CODE_MODIFIED_TAG} : 'false' -> 'true'"):
+    expected = change(repo, monkeypatch)
+    with pytest.raises(ProvenanceChangedError, match=re.escape(expected)):
         RunProvenance.require_unchanged(recorded, repo)
 
 

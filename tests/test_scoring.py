@@ -38,6 +38,19 @@ def test_seuil_separe_les_refus_des_accords(scoring_model) -> None:
     assert (output["threshold"] == model.threshold).all()
 
 
+def test_probabilite_egale_au_seuil_refusee(scoring_model) -> None:
+    """Probabilité égale au seuil : crédit refusé (règle « probabilité >= seuil », ADR-0004).
+
+    Le seuil vaut exactement la probabilité de la deuxième demande : un seuil pris entre deux
+    probabilités ne distinguerait pas « >= » de « > ».
+    """
+    model, X, proba = scoring_model
+    at_threshold = CreditScoringModel(model.pipeline, threshold=float(proba[1]), feature_dtypes=X.dtypes)
+    output = at_threshold.predict(None, X)
+    assert output["probability"].iloc[1] == at_threshold.threshold
+    assert output["prediction"].tolist() == [0, 1, 1, 1]
+
+
 def test_colonnes_remises_dans_l_ordre_et_variable_absente_refusee(scoring_model) -> None:
     """L'ordre des colonnes reçues est sans effet ; une variable attendue absente est refusée."""
     model, X, _ = scoring_model

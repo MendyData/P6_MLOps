@@ -128,8 +128,25 @@ notebook `notebooks/03_modelisation.ipynb` doivent être **commités avant l'ex�
 complète** : le run est étiqueté avec son commit (`git_commit`), l'état du code
 (`code_non_commite`) et l'identité du notebook 03 avec sa version commitée
 (`notebook_commite`). La garde de promotion du notebook 04 refuse un modèle entraîné sur du
-code ou un notebook non commité, qu'aucun commit ne reproduirait. Aucun fichier de `src/` ne doit changer pendant l'exécution : le dossier est copié
-dans le modèle à la partie 10 du notebook 03.
+code ou un notebook non commité, qu'aucun commit ne reproduirait.
+
+Le dépôt et l'environnement ne doivent pas changer **pendant** l'exécution du notebook 03 : le
+dossier `src/` est copié dans le modèle à la partie 10, plusieurs heures après le calcul de la
+provenance. Juste avant de journaliser le modèle final, le notebook recalcule la provenance et
+s'arrête (`ProvenanceChangedError`, qui nomme chaque tag changé) si, depuis son démarrage :
+
+- le commit courant a changé : nouveau commit, ou passage à une branche ou à un commit
+  différent (tag `git_commit`) ;
+- un fichier de `src/`, `tests/`, `scripts/`, `pyproject.toml` ou `uv.lock` a été modifié sans
+  commit (`code_non_commite` passe de `false` à `true`) ;
+- un `uv sync` ou une installation a changé la version de Python ou d'une bibliothèque suivie
+  (mlflow, scikit-learn, lightgbm, pandas, numpy, shap : tags `version_*`).
+
+Le run `modele_final` est alors marqué en échec et aucun modèle n'est journalisé : relancer le
+notebook 03 depuis le début, sans toucher au dépôt pendant le calcul. Un `git push`, qui ne
+déplace pas le commit courant, reste possible. Limite : si le code était déjà non commité au
+démarrage, une modification ultérieure n'est pas détectée ; la garde de promotion refuse de
+toute façon ce modèle.
 
 Avant tout commit, retirer les sorties qui montrent des clients individuels (vérifié par la CI) :
 

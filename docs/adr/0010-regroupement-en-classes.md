@@ -38,8 +38,8 @@ retour arrière. Or ses fichiers sérialisés désignent une fonction par son ch
   générique comme `run` y aurait été confondu avec d'autres appels.
 - **Exception unique** : l'alias de module `_one_hot_name = Preprocessing.one_hot_name` reste
   dans `src/modeling/train.py`. Les modèles enregistrés avant le regroupement le désignent par
-  ce nom ; un test (`test_alias_du_nom_one_hot_pour_les_modeles_deja_enregistres`) en garde la
-  présence et l'identité.
+  ce nom ; un test (`test_nom_one_hot_rechargeable_par_les_modeles_deja_enregistres`, dans
+  `tests/test_training.py`) en garde la présence et l'identité.
 
 ## Alternatives étudiées
 

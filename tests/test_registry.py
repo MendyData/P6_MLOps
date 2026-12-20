@@ -28,7 +28,7 @@ from src.modeling.registry import (
     VersionMetrics,
     VersionNotReadyError,
 )
-from src.tracking import CODE_MODIFIED_TAG, NOTEBOOK_COMMITTED_TAG, RunProvenance
+from src.tracking import CODE_MODIFIED_TAG, NOTEBOOK_COMMITTED_TAG, UNKNOWN, RunProvenance
 
 MODEL_NAME = "modele-de-test"
 
@@ -174,6 +174,13 @@ def test_garde_accepte_une_version_conforme(
         ),
         pytest.param(
             metrics(notebook_committed=None), None, (NOTEBOOK_COMMITTED_TAG, "absent"), id="notebook_sans_tag"
+        ),
+        # État inconnu (hors dépôt, version commitée illisible) : refusé comme un notebook modifié
+        pytest.param(
+            metrics(notebook_committed=UNKNOWN),
+            None,
+            (NOTEBOOK_COMMITTED_TAG, f"= '{UNKNOWN}'"),
+            id="notebook_etat_inconnu",
         ),
         # L'écart est contrôlé dans les deux sens, juste au-delà de la tolérance
         pytest.param(
