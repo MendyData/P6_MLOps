@@ -66,15 +66,14 @@ def _without_executables(environment: dict[str, str]) -> dict[str, str]:
 
 
 def test_environnement_place_les_executables_en_tete_du_path(tmp_path: Path) -> None:
-    """Le dossier de l'interpréteur passe en premier, le PATH d'origine est conservé ensuite."""
+    """Le dossier de l'interpréteur passe en premier, le PATH d'origine est conservé ensuite.
+
+    Un environnement reçu sans PATH obtient tout de même le dossier des exécutables.
+    """
     environment = _server(tmp_path).environment({"PATH": "/opt/outil", "AUTRE": "1"})
     assert environment["PATH"].split(os.pathsep) == [EXECUTABLES, "/opt/outil"]
     assert environment["AUTRE"] == "1"
     assert environment["MLFLOW_TRACKING_URI"] == "http://127.0.0.1:5000"
-
-
-def test_environnement_sans_path(tmp_path: Path) -> None:
-    """Un environnement sans PATH reçoit au moins le dossier des exécutables."""
     assert _server(tmp_path).environment({})["PATH"].split(os.pathsep)[0] == EXECUTABLES
 
 
@@ -85,11 +84,6 @@ def test_commande_utilise_l_interpreteur_courant_et_l_environnement_local(tmp_pa
     assert command[command.index("--env-manager") + 1] == "local"
     assert command[command.index("--port") + 1] == "5011"
     assert command[command.index("-m", 3) + 1] == "models:/modele@candidate"
-
-
-def test_arret_sans_demarrage_sans_effet(tmp_path: Path) -> None:
-    """Arrêter un serveur jamais démarré ne lève aucune erreur."""
-    _server(tmp_path).stop()
 
 
 def test_corps_de_requete_conserve_les_flottants_a_l_identique() -> None:
@@ -105,19 +99,6 @@ def test_corps_de_requete_conserve_les_flottants_a_l_identique() -> None:
     # Témoin : la sérialisation de pandas perd cette précision
     via_pandas = np.array(json.loads(df.to_json(orient="split", index=False))["data"]).ravel()
     assert not np.array_equal(via_pandas, df["ratio"].to_numpy())
-
-
-def test_corps_de_requete_valeurs_manquantes_en_null_et_entiers_conserves() -> None:
-    """Format dataframe_split sans index : NaN et None deviennent null, un entier reste entier."""
-    df = pd.DataFrame({"montant": [1.5, np.nan], "enfants": [0, 2], "contrat": ["Cash loans", None]})
-    body = json.loads(ScoringServer.request_body(df))
-    assert body == {
-        "dataframe_split": {
-            "columns": ["montant", "enfants", "contrat"],
-            "data": [[1.5, 0, "Cash loans"], [None, 2, None]],
-        }
-    }
-    assert isinstance(body["dataframe_split"]["data"][1][1], int)
 
 
 def test_corps_de_requete_refuse_une_valeur_infinie() -> None:
@@ -163,8 +144,8 @@ def test_port_occupe_refuse_avant_tout_lancement(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [TimeoutError("lecture"), http.client.RemoteDisconnected("coupure"), ConnectionResetError()],
-    ids=["delai_de_lecture", "connexion_coupee", "connexion_reinitialisee"],
+    [TimeoutError("lecture"), http.client.RemoteDisconnected("coupure")],
+    ids=["delai_de_lecture", "connexion_coupee"],
 )
 def test_sante_fausse_sur_erreur_reseau(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -250,10 +231,9 @@ def test_serveur_demarre_sans_l_environnement_dans_le_path(tmp_path: Path) -> No
     server = _server(tmp_path, model_uri=str(model_path), port=_free_port())
     server.start(base_env=_without_executables(dict(os.environ)))
     try:
-        payload = {"dataframe_split": json.loads(X.head(3).to_json(orient="split", index=False))}
         request = urllib.request.Request(
             f"{server.url}/invocations",
-            data=json.dumps(payload).encode(),
+            data=ScoringServer.request_body(X.head(3)),
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=60) as response:

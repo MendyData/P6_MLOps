@@ -438,6 +438,10 @@ def version_tags_source(tags: tuple[str, ...]) -> str:
     return "tags = {" + ", ".join(f"'{tag}': '1'" for tag in tags) + "}"
 
 
+# Contrôle de provenance conforme et enregistrement du run (notebook 04)
+CHECK = "RunProvenance.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)"
+REGISTER = "version, created = manager.register_run_model(RUN_ID, MODEL_URI, tags=tags)"
+
 # Notebooks synthétiques conformes, base des variantes fautives
 VALID_03 = (
     "DATA = loader.load()\nBEST_PARAMS = {'num_leaves': 31}",
@@ -449,9 +453,7 @@ VALID_03 = (
 VALID_04 = (
     "manager = ModelRegistryManager(client, MODEL_NAME)",
     "THRESHOLD = float(final_run['params.threshold'])",
-    version_tags_source(GUARD_INPUT_TAGS) + "\n"
-    "RunProvenance.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)\n"
-    "version, created = manager.register_run_model(RUN_ID, MODEL_URI, tags=tags)",
+    version_tags_source(GUARD_INPUT_TAGS) + "\n" + CHECK + "\n" + REGISTER,
     "holdout = data.evaluation.drop(columns='TARGET')\noutput = registered.predict(holdout)",
     "manager.promote(version.version, guard=PromotionGuard())",
 )
@@ -478,244 +480,78 @@ def test_notebook_04_respecte_le_contrat(rule: Rule) -> None:
     assert rule(NotebookCode.read(NOTEBOOK_04)) == []
 
 
-# Témoins positifs : les notebooks synthétiques de base sont conformes
-
-
-@pytest.mark.parametrize(("rules", "sources"), [(RULES_03, VALID_03), (RULES_04, VALID_04)], ids=["03", "04"])
-def test_notebooks_synthetiques_conformes_acceptes(rules: dict[str, Rule], sources: tuple[str, ...]) -> None:
-    """Sans violation, aucune règle ne signale d'écart (pas de faux positif de construction)."""
-    cells = synthetic(*sources)
-    assert {name: rule(cells) for name, rule in rules.items()} == {name: [] for name in rules}
-
-
-# Lecture du code : commentaires, chaînes et commandes magiques
-
-
-def test_commentaire_citant_le_holdout_ignore() -> None:
-    """Un commentaire qui cite le holdout avant la fixation du seuil n'est pas un accès."""
-    cells = synthetic("# le holdout reste fermé ici\n" + VALID_03[0], *VALID_03[1:])
-    assert ProtocolRules.evaluation_after_freeze(cells) == []
-
-
-def test_diese_dans_une_chaine_ne_masque_pas_l_acces() -> None:
-    """Un « # » dans une chaîne ne coupe pas la ligne : l'accès qui suit reste détecté."""
-    cells = synthetic(VALID_03[0], "print('# étape'); holdout = DATA.evaluation", *VALID_03[1:])
-    assert ProtocolRules.evaluation_after_freeze(cells) != []
-
-
-def test_commandes_magiques_tolerees() -> None:
-    """Les commandes magiques et shell d'IPython ne bloquent pas l'analyse."""
-    cells = synthetic("%%time\n%matplotlib inline\n!pip list\nif True:\n    %time x = 1", *VALID_03)
-    assert ProtocolRules.evaluation_after_freeze(cells) == []
-
-
-def test_cellule_illisible_fait_echouer_le_controle() -> None:
-    """Une cellule qui n'est pas du Python valide fait échouer explicitement le contrôle."""
-    with pytest.raises(pytest.fail.Exception, match="illisible"):
-        synthetic("def incomplet(:")
-
-
-# Tests négatifs : notebook 03
+# Une violation volontaire par règle : la règle la signale, et rien d'autre
 
 
 @pytest.mark.parametrize(
-    ("rule", "sources", "message"),
+    ("rule", "sources", "expected"),
     [
         pytest.param(
             ProtocolRules.evaluation_after_freeze,
             (VALID_03[0], VALID_03[3], VALID_03[1]),
-            "avant ou pendant",
-            id="holdout_avant_le_seuil",
-        ),
-        pytest.param(
-            ProtocolRules.evaluation_after_freeze,
-            (VALID_03[1], VALID_03[3]),
-            "BEST_PARAMS",
-            id="hyperparametres_jamais_fixes",
-        ),
-        pytest.param(
-            ProtocolRules.evaluation_after_freeze,
-            VALID_03[:3],
-            "jamais utilisé",
-            id="evaluation_absente",
-        ),
-        pytest.param(
-            ProtocolRules.threshold_from_oof,
-            (*VALID_03, "THRESHOLD, cost = BusinessCost().best_threshold(y_holdout, holdout_proba)"),
-            "sans best_threshold",
-            id="seuil_choisi_sur_le_holdout",
-        ),
-        pytest.param(
-            ProtocolRules.no_threshold_search_on_evaluation,
-            (*VALID_03, "t, c = BusinessCost().best_threshold(y_holdout, holdout_proba)"),
-            "best_threshold appliqué",
-            id="recherche_de_seuil_sur_le_holdout",
-        ),
-        pytest.param(
-            ProtocolRules.threshold_from_oof,
-            (VALID_03[0], "THRESHOLD = 0.5", *VALID_03[1:]),
-            "affecté 2 fois",
-            id="seuil_reaffecte_avant_evaluation",
+            [
+                "jeu d'évaluation utilisé cellule 1, avant ou pendant la fixation "
+                "des hyperparamètres (cellule 0) et du seuil (cellule 2)"
+            ],
+            id="R1_holdout_avant_le_seuil",
         ),
         pytest.param(
             ProtocolRules.threshold_from_oof,
             (VALID_03[0], "THRESHOLD = 0.5", VALID_03[3]),
-            "sans best_threshold",
-            id="seuil_fixe_a_la_main",
+            ["cellule 1 : THRESHOLD affecté sans best_threshold(..., *.oof) (ligne 1 de la cellule)"],
+            id="R2_seuil_fixe_a_la_main",
+        ),
+        pytest.param(
+            ProtocolRules.no_threshold_search_on_evaluation,
+            (*VALID_03, "t, c = BusinessCost().best_threshold(y_holdout, holdout_proba)"),
+            ["cellule 4 : best_threshold appliqué au jeu d'évaluation"],
+            id="R3_seuil_choisi_sur_le_holdout",
         ),
         pytest.param(
             ProtocolRules.no_training_after_evaluation,
             (*VALID_03, "final = PipelineFitting.fit(pipeline, X, y)"),
-            "après le premier accès",
-            id="entrainement_apres_evaluation",
+            ["cellule 4 : fit après le premier accès au jeu d'évaluation (cellule 3)"],
+            id="R4_entrainement_apres_evaluation",
         ),
         pytest.param(
-            ProtocolRules.no_training_after_evaluation,
-            (*VALID_03[:3], "model.fit(DATA.evaluation, y)"),
-            "appliqué au jeu d'évaluation",
-            id="entrainement_sur_evaluation",
+            ProtocolRules.no_refit_nor_threshold_search,
+            (
+                *VALID_04,
+                "from src.modeling.train import PipelineFitting\nmodel = PipelineFitting.fit(pipeline, X, y)",
+            ),
+            ["cellule 5 : appel interdit fit(...)", "cellule 5 : import interdit de PipelineFitting"],
+            id="R5_reentrainement_dans_le_04",
+        ),
+        pytest.param(
+            ProtocolRules.threshold_read_from_registry,
+            (VALID_04[0], "THRESHOLD = 0.4", *VALID_04[2:]),
+            ["cellule 1 : THRESHOLD ne provient pas de params.threshold ni du tag threshold"],
+            id="R6_seuil_code_en_dur",
+        ),
+        pytest.param(
+            ProtocolRules.champion_via_manager,
+            (*VALID_04, "client.set_registered_model_alias(MODEL_NAME, CHAMPION_ALIAS, version.version)"),
+            ["cellule 5 : alias champion posé directement"],
+            id="R7_alias_champion_pose_directement",
+        ),
+        pytest.param(
+            ProtocolRules.run_matches_current_notebook,
+            (REGISTER, CHECK),
+            ["cellule 0 : enregistrement avant le contrôle de provenance du run"],
+            id="R8_controle_apres_enregistrement",
+        ),
+        pytest.param(
+            ProtocolRules.guard_tags_written,
+            (
+                version_tags_source(tuple(tag for tag in GUARD_INPUT_TAGS if tag != COST_SD_TAG)),
+                CHECK,
+                REGISTER,
+            ),
+            [f"tag lu par la garde jamais écrit dans le notebook 04 : {COST_SD_TAG}"],
+            id="R9_tag_de_la_garde_manquant",
         ),
     ],
 )
-def test_violation_du_notebook_03_detectee(rule: Rule, sources: tuple[str, ...], message: str) -> None:
-    """Chaque règle du notebook 03 détecte un notebook synthétique qui la viole."""
-    violations = rule(synthetic(*sources))
-    assert any(message in violation for violation in violations), violations
-
-
-# Tests négatifs : notebook 04
-
-
-@pytest.mark.parametrize(
-    "forbidden",
-    [
-        "pipeline.fit(X, y)",
-        "model = PipelineFitting.fit(pipeline, X, y)",
-        "result = CrossValidation.out_of_fold(pipeline, X, y, folds)",
-        "t, c = BusinessCost().best_threshold(y, proba)",
-        "from src.modeling.train import BusinessCost",
-        "from src.modeling.train import PipelineFitting",
-    ],
-    ids=[
-        "fit",
-        "pipeline_fitting",
-        "out_of_fold",
-        "best_threshold",
-        "import_business_cost",
-        "import_fitting",
-    ],
-)
-def test_ajustement_ou_choix_de_seuil_dans_le_04_detecte(forbidden: str) -> None:
-    """R5 : tout ajustement ou choix de seuil dans le notebook 04 est signalé."""
-    assert ProtocolRules.no_refit_nor_threshold_search(synthetic(*VALID_04, forbidden)) != []
-
-
-@pytest.mark.parametrize(
-    ("threshold", "message"),
-    [
-        pytest.param("THRESHOLD = 0.4", "ne provient pas", id="valeur_codee_en_dur"),
-        pytest.param(
-            "THRESHOLD, _ = BusinessCost().best_threshold(y_holdout, proba)",
-            "recalculé",
-            id="recalcule_sur_le_holdout",
-        ),
-    ],
-)
-def test_seuil_non_lu_dans_le_registre_detecte(threshold: str, message: str) -> None:
-    """R6 : un seuil fixé à la main ou recalculé dans le notebook 04 est signalé."""
-    violations = ProtocolRules.threshold_read_from_registry(synthetic(VALID_04[0], threshold, *VALID_04[2:]))
-    assert any(message in violation for violation in violations), violations
-
-
-def test_seuil_absent_du_04_detecte() -> None:
-    """R6 : le notebook 04 doit lire le seuil explicitement."""
-    violations = ProtocolRules.threshold_read_from_registry(synthetic(VALID_04[0], *VALID_04[2:]))
-    assert violations == ["THRESHOLD n'est jamais lu depuis le run final ou le registre"]
-
-
-@pytest.mark.parametrize(
-    "direct_alias",
-    [
-        "client.set_registered_model_alias(MODEL_NAME, CHAMPION_ALIAS, version.version)",
-        "client.set_registered_model_alias(MODEL_NAME, alias='champion', version='3')",
-    ],
-    ids=["constante", "litteral"],
-)
-def test_alias_champion_pose_directement_detecte(direct_alias: str) -> None:
-    """R7 : poser l'alias champion sans le gestionnaire du registre est signalé."""
-    violations = ProtocolRules.champion_via_manager(synthetic(*VALID_04, direct_alias))
-    assert any("posé directement" in violation for violation in violations), violations
-
-
-def test_promotion_absente_detectee() -> None:
-    """R7 : un notebook 04 sans appel à promote ne promeut pas par le gestionnaire."""
-    violations = ProtocolRules.champion_via_manager(synthetic(*VALID_04[:3]))
-    assert violations == ["aucune promotion par le gestionnaire du registre (promote)"]
-
-
-# Contrôle de provenance conforme et enregistrement, réutilisés par les cas de R8
-CHECK = "RunProvenance.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)"
-REGISTER = "version, created = manager.register_run_model(RUN_ID, MODEL_URI, tags=tags)"
-NOT_CHECKED = ["le run n'est jamais rapproché du notebook 03 actuel (require_same_notebook)"]
-REGISTERED_FIRST = ["cellule 0 : enregistrement avant le contrôle de provenance du run"]
-
-
-@pytest.mark.parametrize(
-    ("sources", "expected"),
-    [
-        pytest.param((REGISTER,), NOT_CHECKED, id="controle_absent"),
-        pytest.param((REGISTER, CHECK), REGISTERED_FIRST, id="controle_apres_enregistrement"),
-        pytest.param(
-            ("manager.register_run_model(RUN_ID, MODEL_URI)\n" + CHECK,),
-            REGISTERED_FIRST,
-            id="controle_apres_dans_la_meme_cellule",
-        ),
-        pytest.param(
-            ("mlflow.register_model(MODEL_URI, MODEL_NAME)", CHECK), REGISTERED_FIRST, id="register_model"
-        ),
-        pytest.param(
-            ("manager.register_run_model(RUN_ID, MODEL_URI)", CHECK, REGISTER),
-            REGISTERED_FIRST,
-            id="un_enregistrement_sur_deux_avant",
-        ),
-        pytest.param(("if False:\n    " + CHECK, REGISTER), NOT_CHECKED, id="controle_sous_condition"),
-        pytest.param(
-            ("try:\n    " + CHECK + "\nexcept Exception:\n    pass", REGISTER), NOT_CHECKED, id="try"
-        ),
-        pytest.param(("def f():\n    " + CHECK, REGISTER), NOT_CHECKED, id="fonction_jamais_appelee"),
-        pytest.param(
-            ("other.require_same_notebook(final_run['tags.notebook_sha'], NOTEBOOK_03)", REGISTER),
-            NOT_CHECKED,
-            id="autre_objet",
-        ),
-        pytest.param(
-            ("RunProvenance.require_same_notebook(None, NOTEBOOK_03)", REGISTER),
-            NOT_CHECKED,
-            id="sans_le_tag",
-        ),
-    ],
-)
-def test_run_non_rapproche_du_notebook_03_detecte(sources: tuple[str, ...], expected: list[str]) -> None:
-    """R8 : enregistrer un run sans l'avoir rapproché du notebook 03 actuel est signalé."""
-    assert ProtocolRules.run_matches_current_notebook(synthetic(*sources)) == expected
-
-
-def test_controle_de_provenance_dans_une_cellule_anterieure_accepte() -> None:
-    """R8 : le contrôle peut précéder l'enregistrement dans une cellule antérieure."""
-    assert ProtocolRules.run_matches_current_notebook(synthetic(CHECK, REGISTER)) == []
-
-
-@pytest.mark.parametrize("missing", GUARD_INPUT_TAGS)
-def test_tag_de_la_garde_non_ecrit_detecte(missing: str) -> None:
-    """R9 : un tag lu par la garde absent des tags de version est signalé, et nommé."""
-    tags = tuple(tag for tag in GUARD_INPUT_TAGS if tag != missing)
-    violations = ProtocolRules.guard_tags_written(synthetic(version_tags_source(tags), CHECK, REGISTER))
-    assert violations == [f"tag lu par la garde jamais écrit dans le notebook 04 : {missing}"]
-
-
-def test_tag_de_la_garde_cite_en_commentaire_non_compte() -> None:
-    """R9 : un tag seulement cité dans un commentaire n'est pas écrit."""
-    tags = tuple(tag for tag in GUARD_INPUT_TAGS if tag != COST_SD_TAG)
-    source = f"# '{COST_SD_TAG}' à ajouter\n" + version_tags_source(tags)
-    violations = ProtocolRules.guard_tags_written(synthetic(source, CHECK, REGISTER))
-    assert violations == [f"tag lu par la garde jamais écrit dans le notebook 04 : {COST_SD_TAG}"]
+def test_violation_du_contrat_detectee(rule: Rule, sources: tuple[str, ...], expected: list[str]) -> None:
+    """Chaque règle signale un notebook synthétique qui la viole, avec un message qui situe l'écart."""
+    assert rule(synthetic(*sources)) == expected

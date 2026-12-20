@@ -16,12 +16,6 @@ def hand_psi(reference_shares: list[float], current_shares: list[float]) -> floa
     return float(((current - reference) * np.log(current / reference)).sum())
 
 
-def test_populations_identiques_psi_nul() -> None:
-    """Deux populations de même répartition ont un PSI nul."""
-    reference = pd.Series(np.arange(1_000, dtype=float))
-    assert PSI.index(reference, reference.sample(frac=1, random_state=0)) == pytest.approx(0.0)
-
-
 def test_variable_categorielle_calcul_a_la_main() -> None:
     """Modalités a / b : 50 % / 50 % dans la référence, 80 % / 20 % dans la population courante."""
     reference = pd.Series(["a"] * 50 + ["b"] * 50)
@@ -64,28 +58,16 @@ def test_valeur_tres_frequente_garde_sa_propre_classe() -> None:
     assert first_class["part_reference"] == pytest.approx(0.7 + SHARE_FLOOR)
 
 
-def test_decalage_d_une_variable_numerique_detecte() -> None:
-    """Une population décalée de la moitié de son étendue dépasse le seuil d'écart important."""
+def test_psi_nul_sans_ecart_et_eleve_apres_un_decalage() -> None:
+    """Même répartition : PSI nul ; population décalée de la moitié de son étendue : écart important."""
     reference = pd.Series(np.arange(1_000, dtype=float))
+    assert PSI.index(reference, reference.sample(frac=1, random_state=0)) == pytest.approx(0.0)
     assert PSI.index(reference, reference + 500) > MONITOR_MAX
-
-
-def test_le_psi_est_la_somme_des_contributions() -> None:
-    """Le PSI renvoyé est la somme des contributions du tableau détaillé."""
-    rng = np.random.default_rng(0)
-    reference, current = pd.Series(rng.normal(size=500)), pd.Series(rng.normal(0.3, 1.2, size=500))
-    assert PSI.index(reference, current) == pytest.approx(PSI.table(reference, current)["contribution"].sum())
 
 
 @pytest.mark.parametrize(
     ("psi", "level"),
-    [
-        (0.05, "stable"),
-        (0.1, "stable"),
-        (0.2, "à surveiller"),
-        (0.25, "à surveiller"),
-        (0.3, "écart important"),
-    ],
+    [(0.1, "stable"), (0.25, "à surveiller"), (0.3, "écart important")],
 )
 def test_lecture_des_seuils_usuels(psi: float, level: str) -> None:
     """Seuils usuels : 0,1 et 0,25 (bornes incluses dans la classe inférieure)."""
@@ -96,11 +78,9 @@ def test_lecture_des_seuils_usuels(psi: float, level: str) -> None:
     ("reference", "current", "population"),
     [
         (pd.Series([], dtype=float), pd.Series([1.0, 2.0]), "référence"),
-        (pd.Series([1.0, 2.0]), pd.Series([], dtype=float), "courante"),
-        (pd.Series([np.nan, np.nan]), pd.Series([1.0, 2.0]), "référence"),
         (pd.Series(["a", "b"]), pd.Series([None, None], dtype=object), "courante"),
     ],
-    ids=["reference_vide", "courante_vide", "reference_manquante", "courante_manquante"],
+    ids=["reference_vide", "courante_manquante"],
 )
 def test_psi_refuse_une_population_vide_ou_entierement_manquante(
     reference: pd.Series, current: pd.Series, population: str

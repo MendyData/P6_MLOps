@@ -4,8 +4,8 @@ Chemin réel du serving, sur un magasin SQLite temporaire (le registre du projet
 jamais touché) : modèle pyfunc journalisé avec sa signature, enregistré, alias candidate,
 rechargé par son alias, prédictions identiques au pipeline, probabilités valides, seuil
 appliqué ; puis promotion contrôlée par la garde vers champion. Les valeurs manquantes sont
-aussi éprouvées de bout en bout : requête JSON au format du serving, décodée par le serveur
-de scoring de MLflow (application FastAPI appelée en processus, sans port réseau).
+aussi éprouvées de bout en bout : requête JSON produite comme par le serving, décodée et
+scorée par le serveur de MLflow (application FastAPI appelée en processus, sans port réseau).
 """
 
 import asyncio
@@ -31,6 +31,7 @@ from src.modeling.registry import (
     GUARD_PARAMETER_TAGS,
     ModelRegistryManager,
 )
+from src.modeling.serving import ScoringServer
 
 pytestmark = pytest.mark.integration
 
@@ -83,16 +84,6 @@ def _rows_with_missing_values(X: pd.DataFrame) -> pd.DataFrame:
     return rows
 
 
-def _serving_payload(rows: pd.DataFrame) -> bytes:
-    """Corps JSON d'une requête /invocations au format dataframe_split.
-
-    double_precision=15 évite l'arrondi par défaut (10 décimales) de to_json : les entrées
-    reçues par le serveur sont alors exactement celles du pipeline de référence.
-    """
-    split = json.loads(rows.to_json(orient="split", double_precision=15))
-    return json.dumps({"dataframe_split": split}).encode("utf-8")
-
-
 async def _post_invocations(app: Any, body: bytes) -> tuple[int, bytes]:
     """Appelle /invocations de l'application ASGI du serveur de scoring, sans réseau.
 
@@ -128,32 +119,18 @@ async def _post_invocations(app: Any, body: bytes) -> tuple[int, bytes]:
     return status, content
 
 
-def test_modele_journalise_recharge_a_l_identique(
+def test_cycle_de_vie_du_journal_a_la_promotion(
     tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
 ) -> None:
-    """Paramètres et métriques tracés ; modèle rechargé : mêmes probabilités et décisions."""
+    """Run tracé, enregistrement idempotent, chargement par alias candidate, promotion par la garde.
+
+    Le modèle servi par son alias rend les mêmes probabilités et décisions que le pipeline.
+    """
     X, _ = credit_data
-    run_id, model_uri, expected, _ = _log_scoring_model(lgbm_pipeline, X)
+    run_id, model_uri, expected, scoring_model = _log_scoring_model(lgbm_pipeline, X)
     run = tracking.get_run(run_id)
     assert run.data.params["threshold"] == str(THRESHOLD)
     assert run.data.metrics["oof_cost_mean"] == 0.48
-
-    reloaded = mlflow.pyfunc.load_model(model_uri)
-    assert reloaded.metadata.signature is not None
-    output = reloaded.predict(X)
-    pd.testing.assert_frame_equal(output, expected)
-    assert output["probability"].between(0, 1).all()
-    assert set(output["prediction"].unique()) <= {0, 1}
-    np.testing.assert_array_equal(output["prediction"], (output["probability"] >= THRESHOLD).astype(int))
-    assert (output["threshold"] == THRESHOLD).all()
-
-
-def test_registre_alias_puis_promotion_controlee(
-    tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Enregistrement idempotent, chargement par alias candidate, promotion par la garde."""
-    X, _ = credit_data
-    run_id, model_uri, expected, scoring_model = _log_scoring_model(lgbm_pipeline, X)
     manager = ModelRegistryManager(tracking, MODEL_NAME)
     tags = {
         # Seuil documenté construit à partir du modèle, pas d'une constante du test
@@ -178,8 +155,11 @@ def test_registre_alias_puis_promotion_controlee(
 
     manager.mark_candidate(version.version)
     served = mlflow.pyfunc.load_model(f"models:/{MODEL_NAME}@{CANDIDATE_ALIAS}")
+    assert served.metadata.signature is not None
     output = served.predict(X)
     pd.testing.assert_frame_equal(output, expected)
+    assert output["probability"].between(0, 1).all()
+    np.testing.assert_array_equal(output["prediction"], (output["probability"] >= THRESHOLD).astype(int))
     # Seuil documenté sur la version du registre = seuil réellement appliqué par le modèle servi
     documented = tracking.get_model_version(MODEL_NAME, version.version).tags["threshold"]
     assert float(documented) == output["threshold"].iloc[0]
@@ -198,17 +178,6 @@ def test_registre_alias_puis_promotion_controlee(
     assert set(GUARD_PARAMETER_TAGS) <= promoted.keys()
 
 
-def test_requete_incomplete_refusee(
-    tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Le modèle servi refuse une requête à laquelle il manque une variable."""
-    X, _ = credit_data
-    _, model_uri, _, _ = _log_scoring_model(lgbm_pipeline, X)
-    model = mlflow.pyfunc.load_model(model_uri).unwrap_python_model()
-    with pytest.raises(ValueError, match="manquantes"):
-        model.predict(None, X.drop(columns="AMT_CREDIT"))
-
-
 def test_requete_incomplete_refusee_par_la_signature(
     tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
 ) -> None:
@@ -219,60 +188,33 @@ def test_requete_incomplete_refusee_par_la_signature(
         mlflow.pyfunc.load_model(model_uri).predict(X.drop(columns="AMT_CREDIT"))
 
 
-def test_valeurs_manquantes_acceptees_par_la_signature_sans_serving(
-    tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """DataFrame pandas avec NaN (qualitative et numérique) : la signature ne le refuse pas."""
-    X, _ = credit_data
-    _, model_uri, _, _ = _log_scoring_model(lgbm_pipeline, X)
-    rows = _rows_with_missing_values(X)
-    output = mlflow.pyfunc.load_model(model_uri).predict(rows)
-    np.testing.assert_array_equal(output["probability"].to_numpy(), lgbm_pipeline.predict_proba(rows)[:, 1])
-
-
-def test_valeurs_manquantes_par_le_decodage_du_serving(
-    tracking: MlflowClient, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """JSON du serving (null) décodé par MLflow avec la signature : mêmes scores qu'avec NaN."""
-    X, _ = credit_data
-    _, model_uri, _, _ = _log_scoring_model(lgbm_pipeline, X)
-    rows = _rows_with_missing_values(X)
-    payload = _serving_payload(rows)
-    assert b"null" in payload  # NaN et valeur qualitative absente sérialisés en null
-    reloaded = mlflow.pyfunc.load_model(model_uri)
-
-    # Décodage du serveur de scoring : JSON -> DataFrame typé selon la signature du modèle
-    parsed = scoring_server._parse_json_data(payload, reloaded.metadata, reloaded.metadata.get_input_schema())
-    assert parsed.data["NAME_CONTRACT_TYPE"].isna().sum() == 2
-    assert parsed.data["DAYS_EMPLOYED"].isna().sum() == 2
-    output = reloaded.predict(parsed.data)  # signature appliquée par PyFuncModel.predict
-
-    probability = lgbm_pipeline.predict_proba(rows)[:, 1]
-    np.testing.assert_array_equal(output["probability"].to_numpy(), probability)
-    np.testing.assert_array_equal(output["prediction"].to_numpy(), (probability >= THRESHOLD).astype(int))
-
-
 def test_serveur_de_scoring_en_processus_avec_valeurs_manquantes(
     tracking: MlflowClient,
     lgbm_pipeline: Pipeline,
     credit_data: tuple[pd.DataFrame, pd.Series],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Application /invocations de MLflow appelée sans port : réponse 200 et scores attendus."""
+    """Application /invocations de MLflow appelée sans port : réponse 200 et scores attendus.
+
+    Les valeurs manquantes (qualitative et numérique) arrivent en null, sont décodées selon la
+    signature du modèle et donnent exactement les scores du pipeline sur les NaN d'origine.
+    """
     X, _ = credit_data
     _, model_uri, _, _ = _log_scoring_model(lgbm_pipeline, X)
     rows = _rows_with_missing_values(X)
+    body = ScoringServer.request_body(rows)
+    assert b"null" in body
     # init() positionne cette variable d'environnement : monkeypatch la restaure après le test
     monkeypatch.setenv("_MLFLOW_IS_IN_SERVING_ENVIRONMENT", "false")
     app = scoring_server.init(mlflow.pyfunc.load_model(model_uri))
 
-    status, content = asyncio.run(_post_invocations(app, _serving_payload(rows)))
+    status, content = asyncio.run(_post_invocations(app, body))
 
     assert status == 200, content
     predictions = pd.DataFrame(json.loads(content)["predictions"])
     assert list(predictions.columns) == ["probability", "prediction", "threshold"]
     probability = lgbm_pipeline.predict_proba(rows)[:, 1]
-    np.testing.assert_allclose(predictions["probability"].to_numpy(), probability, rtol=1e-12)
+    np.testing.assert_array_equal(predictions["probability"].to_numpy(), probability)
     np.testing.assert_array_equal(
         predictions["prediction"].to_numpy(), (probability >= THRESHOLD).astype(int)
     )

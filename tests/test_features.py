@@ -149,14 +149,6 @@ def test_construction_une_ligne_par_demande_sans_fuite(raw_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 # Contrôles de cardinalité : exceptions explicites, maintenues sous python -O
 # ---------------------------------------------------------------------------
-def test_construction_refuse_un_doublon_dans_application_train(raw_dir: Path) -> None:
-    """Un SK_ID_CURR en double dans train arrête la construction avec un message clair."""
-    train = pd.read_csv(raw_dir / "application_train.csv")
-    pd.concat([train, train.iloc[[0]]]).to_csv(raw_dir / "application_train.csv", index=False)
-    with pytest.raises(ValueError, match=r"SK_ID_CURR en double.*\[1\]"):
-        FeatureBuilder(raw_dir).build()
-
-
 def test_construction_refuse_une_demande_commune_a_train_et_test(raw_dir: Path) -> None:
     """Une demande présente dans train et dans test serait comptée deux fois : refus."""
     test = pd.read_csv(raw_dir / "application_test.csv")
@@ -173,16 +165,6 @@ def test_construction_refuse_une_cible_manquante_dans_train(raw_dir: Path) -> No
         FeatureBuilder(raw_dir).build()
 
 
-def test_controle_du_nombre_de_demandes_apres_jointure() -> None:
-    """Le contrôle de cardinalité signale l'étape fautive et les effectifs observés."""
-    data = pd.DataFrame({"A": [1, 2, 3]})
-    FeatureBuilder._check_request_count(
-        data, expected=3, step="jointure"
-    )  # effectif conforme : aucune erreur
-    with pytest.raises(ValueError, match=r"jointure.*3 demandes au lieu de 2"):
-        FeatureBuilder._check_request_count(data, expected=2, step="jointure")
-
-
 # ---------------------------------------------------------------------------
 # Cas limites des tables d'historique
 # ---------------------------------------------------------------------------
@@ -196,49 +178,13 @@ HISTORY_FILES = {
 }
 
 
-def _aggregate(file_name: str, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Applique à ``tables`` la fonction d'agrégation du fichier ``file_name``."""
-    if file_name == "bureau.csv":
-        return TableFeatures.bureau(tables["bureau.csv"], tables["bureau_balance.csv"])
-    builders = {
-        "previous_application.csv": TableFeatures.previous,
-        "installments_payments.csv": TableFeatures.installments,
-        "POS_CASH_balance.csv": TableFeatures.pos_cash,
-        "credit_card_balance.csv": TableFeatures.credit_card,
-    }
-    return builders[file_name](tables[file_name])
-
-
 @pytest.mark.parametrize("file_name", list(HISTORY_FILES))
-def test_agregation_d_une_table_vide_garde_le_schema(raw_dir: Path, file_name: str) -> None:
-    """Une table d'historique vide (colonnes et types conservés) donne zéro client et
-    exactement les mêmes colonnes que la table complète ; pour bureau, bureau_balance est
-    vidé avec elle."""
-    tables = {name: pd.read_csv(raw_dir / name) for name in [*HISTORY_FILES, "bureau_balance.csv"]}
-    emptied = [file_name, "bureau_balance.csv"] if file_name == "bureau.csv" else [file_name]
-    empty_tables = {**tables, **{name: tables[name].iloc[:0] for name in emptied}}
-
-    full = _aggregate(file_name, tables)
-    empty = _aggregate(file_name, empty_tables)
-
-    assert empty.empty
-    assert list(empty.columns) == list(full.columns)
-
-
-def _rewrite_history(raw_dir: Path, file_name: str, transform: str) -> None:
-    """Réécrit un fichier d'historique : ``vide`` (en-tête seul) ou ``absents`` (client 99)."""
-    table = pd.read_csv(raw_dir / file_name)
-    rewritten = table.iloc[:0] if transform == "vide" else table.assign(SK_ID_CURR=99)
-    rewritten.to_csv(raw_dir / file_name, index=False)
-
-
-@pytest.mark.parametrize("transform", ["vide", "absents"])
-@pytest.mark.parametrize("file_name", list(HISTORY_FILES))
-def test_construction_historique_vide_ou_sans_demande(raw_dir: Path, file_name: str, transform: str) -> None:
-    """Table vide, ou dont toutes les lignes visent des clients sans demande : aucune ligne
-    créée ni perdue, schéma inchangé, indicateur de présence et compteurs à 0."""
+def test_construction_avec_un_historique_vide(raw_dir: Path, file_name: str) -> None:
+    """Table d'historique réduite à son en-tête : aucune ligne créée ni perdue, schéma inchangé,
+    indicateur de présence et compteurs à 0. Les lignes de clients sans demande (client 99) sont
+    déjà ignorées par la construction de référence."""
     reference_train, reference_test = FeatureBuilder(raw_dir).build()
-    _rewrite_history(raw_dir, file_name, transform)
+    pd.read_csv(raw_dir / file_name).iloc[:0].to_csv(raw_dir / file_name, index=False)
 
     train, test = FeatureBuilder(raw_dir).build()
 

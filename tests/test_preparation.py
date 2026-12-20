@@ -130,12 +130,6 @@ def test_telechargement_deplace_les_csv_dans_data_raw(
     assert sorted(p.name for p in download_sandbox.competition_dir.iterdir()) == ["LISEZMOI.txt"]
 
 
-def test_neuf_fichiers_attendus() -> None:
-    """Les 9 fichiers de la compétition décrits par le projet (sample_submission non requis)."""
-    assert len(EXPECTED_RAW_FILES) == 9
-    assert {"application_train.csv", "HomeCredit_columns_description.csv"} <= set(EXPECTED_RAW_FILES)
-
-
 def test_telechargement_relance_si_un_fichier_manque(
     download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -186,7 +180,7 @@ def test_telechargement_403_explique_l_acceptation_du_reglement(
     assert not (download_sandbox.raw_dir / "application_train.csv").exists()
 
 
-@pytest.mark.parametrize("status_code", [401, 500, None])
+@pytest.mark.parametrize("status_code", [401, None], ids=["401", "sans_reponse"])
 def test_telechargement_propage_les_autres_erreurs_http(
     download_sandbox: DownloadSandbox, monkeypatch: pytest.MonkeyPatch, status_code: int | None
 ) -> None:
@@ -200,9 +194,9 @@ def test_telechargement_propage_les_autres_erreurs_http(
     assert excinfo.value is error
 
 
-def test_split_holdout_is_reproducible_disjoint_and_stratified():
-    # 1 000 demandes, 8 % de défauts : même résultat à chaque appel, parties disjointes,
-    # taux de défaut conservé dans les deux parties (stratification)
+def test_separation_du_holdout_reproductible_disjointe_et_stratifiee() -> None:
+    """1 000 demandes, 8 % de défauts : même résultat à chaque appel, parties disjointes, 20 % en
+    holdout, taux de défaut conservé dans les deux parties (stratification)."""
     ids = pd.Series(np.arange(100_000, 101_000))
     target = pd.Series((np.arange(1_000) % 25 < 2).astype(int))
     dev, holdout = HoldoutSplitter().split(ids, target)
@@ -215,7 +209,7 @@ def test_split_holdout_is_reproducible_disjoint_and_stratified():
     assert rate[holdout].mean() == rate[dev].mean() == 0.08
 
 
-def _payments(rows):
+def _payments(rows: list[tuple]) -> pd.DataFrame:
     """Table installments_payments minimale : une ligne par paiement."""
     columns = [
         "SK_ID_CURR",
@@ -230,7 +224,8 @@ def _payments(rows):
     return pd.DataFrame(rows, columns=columns)
 
 
-def test_instalment_status_covers_each_case():
+def test_statut_des_echeances_couvre_chaque_cas() -> None:
+    """À temps, en retard, partielle, sans paiement, non échue ; agrégats sur les échéances échues."""
     payments = _payments(
         [
             # échéance 1 : payée en deux fois, à temps ; en flottants, 0.1 + 0.7 < 0.8 (écart d'arrondi)

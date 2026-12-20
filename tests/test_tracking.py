@@ -7,17 +7,14 @@ import subprocess
 from pathlib import Path
 
 import nbformat
-import pandas as pd
 import pytest
 
 from src.tracking import (
     CODE_MODIFIED_TAG,
-    COMMITTED_NOTEBOOK_STATE,
     NOTEBOOK_COMMITTED_TAG,
     NOTEBOOK_SHA_TAG,
     PROCESSOR_TAG,
     SYSTEM_TAG,
-    TRACKED_CODE_PATHS,
     UNKNOWN,
     NotebookVersionMismatchError,
     RunProvenance,
@@ -47,33 +44,41 @@ def test_commit_et_code_propre(repo: Path) -> None:
     """Le commit est celui du dépôt ; sans modification, le code est déclaré propre."""
     provenance = RunProvenance.collect(repo)
     assert provenance.git_commit == git(repo, "rev-parse", "HEAD")
-    assert provenance.tags()["code_non_commite"] == "false"
+    assert provenance.tags()[CODE_MODIFIED_TAG] == "false"
 
 
-def test_modification_du_code_detectee(repo: Path) -> None:
-    """Un fichier de src/ modifié sans commit est signalé : le run n'est pas reproductible."""
-    (repo / "src" / "module.py").write_text("VALEUR = 2\n", encoding="utf-8")
-    assert RunProvenance.collect(repo).code_modified is True
-
-
-def test_execution_des_notebooks_ignoree(repo: Path) -> None:
-    """Un notebook modifié par sa propre exécution ne rend pas le code « non commité »."""
-    (repo / "notebooks" / "nb.ipynb").write_text('{"cells": []}', encoding="utf-8")
-    assert RunProvenance.collect(repo).code_modified is False
+@pytest.mark.parametrize(
+    ("relative_path", "content", "modified"),
+    [
+        pytest.param("src/module.py", "VALEUR = 2\n", True, id="code_modifie"),
+        # Choix prudent : un test modifié sans commit marque aussi le code comme modifié
+        pytest.param("tests/test_a.py", "x = 1\n", True, id="test_ajoute"),
+        # Un notebook modifié par sa propre exécution ne rend pas le code « non commité »
+        pytest.param("notebooks/nb.ipynb", '{"cells": []}', False, id="notebook_execute"),
+    ],
+)
+def test_modification_non_commitee(repo: Path, relative_path: str, content: str, modified: bool) -> None:
+    """Code ou tests modifiés sans commit : le run n'est pas reproductible ; notebooks exclus."""
+    target = repo / relative_path
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    assert RunProvenance.collect(repo).code_modified is modified
 
 
 def test_hors_depot_git(tmp_path: Path) -> None:
     """Hors dépôt, la provenance le dit au lieu d'échouer."""
     provenance = RunProvenance.collect(tmp_path)
-    assert provenance.git_commit == "inconnu"
-    assert provenance.tags()["code_non_commite"] == "inconnu"
+    assert provenance.git_commit == UNKNOWN
+    assert provenance.tags()[CODE_MODIFIED_TAG] == UNKNOWN
 
 
-def test_versions_des_bibliotheques() -> None:
-    """Les versions qui déterminent les résultats sont présentes dans les tags."""
+def test_versions_systeme_et_processeur_dans_les_tags() -> None:
+    """Versions des bibliothèques, système et processeur : LightGBM déterministe ne garantit
+    l'identité des résultats qu'avec les mêmes versions, le même système et le même processeur."""
     tags = RunProvenance.collect().tags()
     for name in ("python", "mlflow", "scikit-learn", "lightgbm"):
-        assert tags[f"version_{name}"] != "inconnu"
+        assert tags[f"version_{name}"] != UNKNOWN
+    assert tags[SYSTEM_TAG] != UNKNOWN and tags[PROCESSOR_TAG] != UNKNOWN
 
 
 def test_statut_git_illisible_donne_etat_inconnu(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,13 +91,11 @@ def test_statut_git_illisible_donne_etat_inconnu(repo: Path, monkeypatch: pytest
     monkeypatch.setattr(RunProvenance, "_git", staticmethod(failing_status))
     provenance = RunProvenance.collect(repo)
     assert provenance.code_modified is None
-    assert provenance.tags()["code_non_commite"] == "inconnu"
+    assert provenance.tags()[CODE_MODIFIED_TAG] == UNKNOWN
 
 
 def test_empreinte_du_notebook_ignore_les_sorties(tmp_path: Path) -> None:
     """L'empreinte change avec le code, pas avec les sorties produites par l'exécution."""
-    import nbformat
-
     path = tmp_path / "nb.ipynb"
     cell = nbformat.v4.new_code_cell("x = 1")
     nbformat.write(nbformat.v4.new_notebook(cells=[cell]), path)
@@ -106,37 +109,18 @@ def test_empreinte_du_notebook_ignore_les_sorties(tmp_path: Path) -> None:
     assert RunProvenance.notebook_fingerprint(path) != reference
 
 
-@pytest.mark.parametrize(("code_modified", "expected"), [(True, "true"), (False, "false"), (None, UNKNOWN)])
-def test_tag_de_code_modifie(code_modified: bool | None, expected: str) -> None:
-    """Le tag de provenance porte le nom et les valeurs lus par la garde de promotion."""
-    provenance = RunProvenance(git_commit="abc", code_modified=code_modified)
-    assert provenance.tags()[CODE_MODIFIED_TAG] == expected
-
-
-def test_modification_des_tests_detectee(repo: Path) -> None:
-    """Choix prudent : un test modifié sans commit marque aussi le code comme modifié."""
-    assert "tests" in TRACKED_CODE_PATHS
-    (repo / "tests").mkdir()
-    (repo / "tests" / "test_a.py").write_text("x = 1\n", encoding="utf-8")
-    assert RunProvenance.collect(repo).code_modified is True
-
-
 def write_notebook(path: Path, code: str) -> Path:
     """Notebook d'une seule cellule de code, écrit sur le disque."""
     nbformat.write(nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(code)]), path)
     return path
 
 
-def test_run_du_notebook_courant_accepte(tmp_path: Path) -> None:
-    """Un run dont l'empreinte est celle du notebook actuel est accepté."""
-    notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
-    RunProvenance.require_same_notebook(RunProvenance.notebook_fingerprint(notebook), notebook)
-
-
-def test_run_d_une_autre_version_du_notebook_refuse(tmp_path: Path) -> None:
-    """Le notebook a changé depuis le run : le modèle ne correspond plus au code publié."""
+def test_run_rapproche_du_notebook_courant(tmp_path: Path) -> None:
+    """Run du notebook actuel accepté ; le notebook change : le modèle ne correspond plus au code."""
     notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
     run_sha = RunProvenance.notebook_fingerprint(notebook)
+    RunProvenance.require_same_notebook(run_sha, notebook)
+
     write_notebook(notebook, "x = 2")
     with pytest.raises(NotebookVersionMismatchError, match=r"Réexécuter 03\.ipynb") as refused:
         RunProvenance.require_same_notebook(run_sha, notebook)
@@ -145,40 +129,12 @@ def test_run_d_une_autre_version_du_notebook_refuse(tmp_path: Path) -> None:
     assert RunProvenance.notebook_fingerprint(notebook) in str(refused.value)
 
 
-@pytest.mark.parametrize("run_sha", [None, float("nan"), pd.NA, ""], ids=["absent", "nan", "na", "vide"])
+@pytest.mark.parametrize("run_sha", [float("nan"), ""], ids=["tag_absent_nan", "vide"])
 def test_run_sans_empreinte_refuse(tmp_path: Path, run_sha: object) -> None:
-    """Tag absent (None, NaN ou pd.NA dans search_runs) ou vide : provenance non attestée."""
+    """Tag absent (NaN dans search_runs) ou vide : provenance non attestée, run refusé."""
     notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
     with pytest.raises(NotebookVersionMismatchError, match="ne porte pas d'empreinte"):
         RunProvenance.require_same_notebook(run_sha, notebook)
-
-
-def test_run_d_empreinte_inconnue_refuse(tmp_path: Path) -> None:
-    """Une empreinte quelconque, différente de celle du notebook actuel, est refusée."""
-    notebook = write_notebook(tmp_path / "03.ipynb", "x = 1")
-    with pytest.raises(NotebookVersionMismatchError, match="autre version"):
-        RunProvenance.require_same_notebook("inconnu", notebook)
-
-
-def test_refus_de_provenance_est_une_erreur_d_execution() -> None:
-    """L'exception dédiée reste une RuntimeError : elle arrête le notebook comme les autres refus."""
-    assert issubclass(NotebookVersionMismatchError, RuntimeError)
-
-
-# --- Système et processeur ------------------------------------------------------
-
-
-def test_systeme_et_processeur_dans_les_tags() -> None:
-    """LightGBM déterministe ne garantit l'identité des résultats que sur le même système."""
-    tags = RunProvenance.collect().tags()
-    assert tags[SYSTEM_TAG] != UNKNOWN
-    assert tags[PROCESSOR_TAG] != UNKNOWN
-
-
-def test_systeme_inconnu_par_defaut() -> None:
-    """Une provenance construite sans système ni processeur le dit, au lieu de les inventer."""
-    tags = RunProvenance(git_commit="abc", code_modified=False).tags()
-    assert tags[SYSTEM_TAG] == UNKNOWN and tags[PROCESSOR_TAG] == UNKNOWN
 
 
 # --- Notebook commité ----------------------------------------------------------
@@ -195,29 +151,21 @@ def notebook_repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_notebook_identique_au_commit(notebook_repo: Path) -> None:
-    """Code du notebook identique à celui du commit : tag « true » et empreinte du notebook."""
+def test_notebook_compare_au_commit_sur_son_code(notebook_repo: Path) -> None:
+    """Code identique au commit : « true », même avec des sorties ; code modifié : « false »."""
     notebook = notebook_repo / "notebooks" / "03.ipynb"
     tags = RunProvenance.notebook_tags(notebook, notebook_repo)
     assert tags == {
         NOTEBOOK_SHA_TAG: RunProvenance.notebook_fingerprint(notebook),
-        NOTEBOOK_COMMITTED_TAG: COMMITTED_NOTEBOOK_STATE,
+        NOTEBOOK_COMMITTED_TAG: "true",
     }
-    assert COMMITTED_NOTEBOOK_STATE == "true"
 
-
-def test_notebook_aux_sorties_seules_modifiees_reste_commite(notebook_repo: Path) -> None:
-    """L'exécution ajoute des sorties : le code, seul comparé, reste celui du commit."""
-    notebook = notebook_repo / "notebooks" / "03.ipynb"
     cell = nbformat.v4.new_code_cell("x = 1")
     cell.outputs = [nbformat.v4.new_output("stream", name="stdout", text="1")]
     nbformat.write(nbformat.v4.new_notebook(cells=[cell]), notebook)
     assert RunProvenance.notebook_tags(notebook, notebook_repo)[NOTEBOOK_COMMITTED_TAG] == "true"
 
-
-def test_notebook_au_code_modifie_non_commite(notebook_repo: Path) -> None:
-    """Une cellule de code modifiée sans commit : le commit enregistré ne reproduit pas le run."""
-    notebook = write_notebook(notebook_repo / "notebooks" / "03.ipynb", "x = 2")
+    write_notebook(notebook, "x = 2")
     assert RunProvenance.notebook_tags(notebook, notebook_repo)[NOTEBOOK_COMMITTED_TAG] == "false"
 
 

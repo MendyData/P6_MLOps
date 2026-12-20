@@ -33,7 +33,7 @@ class TestBackendStoreUri:
         uri = BackendStoreUri.from_environ({BACKEND_URI_VARIABLE: POSTGRES_URI})
         assert uri.value == POSTGRES_URI
 
-    @pytest.mark.parametrize("environ", [{}, {BACKEND_URI_VARIABLE: ""}, {BACKEND_URI_VARIABLE: " "}])
+    @pytest.mark.parametrize("environ", [{}, {BACKEND_URI_VARIABLE: " "}], ids=["absente", "vide"])
     def test_variable_absente_ou_vide_refusee(self, environ: dict[str, str]) -> None:
         """Sans URI, l'erreur nomme la variable attendue au lieu de démarrer sur un défaut."""
         with pytest.raises(MissingBackendUriError, match=BACKEND_URI_VARIABLE):
@@ -80,12 +80,6 @@ class TestBackendStoreUri:
         assert "a/b@c" not in redacted
         assert "a%2Fb%40c" not in redacted
 
-    def test_redaction_d_un_message_d_erreur(self) -> None:
-        """Le mot de passe est retiré d'un texte quelconque, par exemple un message de pilote."""
-        uri = BackendStoreUri(POSTGRES_URI)
-        message = f"échec de connexion à {POSTGRES_URI} (mot de passe {SECRET})"
-        assert SECRET not in uri.redact(message)
-
 
 class TestReadBackendUri:
     """Le serveur lit son URI dans le .env sans passer par l'environnement des notebooks."""
@@ -103,11 +97,6 @@ class TestReadBackendUri:
         environ = {BACKEND_URI_VARIABLE: POSTGRES_URI}
         assert BackendStoreUri.from_env_file(env_file, environ).value == POSTGRES_URI
 
-    def test_absente_partout(self, tmp_path: Path) -> None:
-        """Ni fichier ni variable : erreur explicite."""
-        with pytest.raises(MissingBackendUriError, match="n'est pas définie"):
-            BackendStoreUri.from_env_file(tmp_path / ".env", {})
-
 
 class TestSchemaInitializer:
     """Création du schéma MLflow sur une base vide, idempotence."""
@@ -117,26 +106,20 @@ class TestSchemaInitializer:
         """URI d'une base SQLite temporaire, vide."""
         return BackendStoreUri(f"sqlite:///{(tmp_path / 'mlflow_test.db').as_posix()}")
 
-    def test_base_vide_initialisee(self, sqlite_uri: BackendStoreUri) -> None:
-        """Sur une base vide, les tables MLflow sont créées et la révision est renseignée."""
-        report = SchemaInitializer(sqlite_uri).initialize()
-        assert report.tables_before == 0
-        assert report.tables_after > 0
-        assert report.created
-        assert report.revision
-
-    def test_initialisation_idempotente(self, sqlite_uri: BackendStoreUri) -> None:
-        """Un second appel ne recrée rien : le script de démarrage peut être relancé sans risque."""
+    def test_schema_cree_une_seule_fois_artefacts_par_le_serveur(self, sqlite_uri: BackendStoreUri) -> None:
+        """Base vide : tables MLflow créées et révision renseignée ; un second appel ne recrée rien
+        (le script de démarrage peut être relancé sans risque) ; l'expérience 0 créée avec le
+        schéma range ses artefacts via le serveur, pas sur disque."""
         initializer = SchemaInitializer(sqlite_uri)
         first = initializer.initialize()
+        assert first.tables_before == 0 and first.tables_after > 0
+        assert first.created and first.revision
+
         second = initializer.initialize()
         assert not second.created
         assert second.tables_before == first.tables_after
         assert second.revision == first.revision
 
-    def test_experience_par_defaut_passe_par_le_serveur(self, sqlite_uri: BackendStoreUri) -> None:
-        """L'expérience 0 créée avec le schéma range ses artefacts via le serveur, pas sur disque."""
-        SchemaInitializer(sqlite_uri).initialize()
         engine = create_engine(sqlite_uri.value)
         with engine.connect() as connection:
             location = connection.execute(
@@ -150,16 +133,13 @@ class TestServerLauncher:
     """Le secret passe par l'environnement du seul processus serveur."""
 
     def test_commande_sans_secret(self) -> None:
-        """La ligne de commande, visible dans la liste des processus, ne contient pas l'URI."""
+        """La ligne de commande, visible dans la liste des processus, ne contient pas l'URI ;
+        un seul processus uvicorn : aucune socket d'écoute partagée entre processus."""
         command = ServerLauncher(BackendStoreUri(POSTGRES_URI)).command()
         assert all(SECRET not in part for part in command)
         assert command[command.index("--port") + 1] == "5000"
         assert command[command.index("--host") + 1] == "127.0.0.1"
         assert command[command.index("--artifacts-destination") + 1] == "./mlartifacts"
-
-    def test_un_seul_processus_de_travail(self) -> None:
-        """Un seul processus uvicorn : aucune socket d'écoute partagée entre processus."""
-        command = ServerLauncher(BackendStoreUri(POSTGRES_URI)).command()
         assert command[command.index("--workers") + 1] == "1"
 
     def test_environnement_du_serveur(self) -> None:

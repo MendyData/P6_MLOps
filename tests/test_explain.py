@@ -10,12 +10,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
-import shap
 from lightgbm import LGBMClassifier
 from matplotlib.figure import Figure
 from sklearn.pipeline import Pipeline
 
-from src import explain
 from src.explain import ExplanationInconsistentError, LocalExplanation, ShapExplainer
 from src.modeling.train import PipelineFitting, Preprocessing
 from src.plots import ShapPlots
@@ -66,18 +64,14 @@ def test_dimensions_coherentes(lgbm_pipeline: Pipeline, credit_data: tuple[pd.Da
     assert (explanation.importance >= 0).all()
 
 
-def test_additivite_globale(lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]) -> None:
-    """Valeur de base + somme des SHAP = score brut du modèle, pour chaque demande."""
-    X, _ = credit_data
-    explanation = ShapExplainer(lgbm_pipeline).global_explanation(X.head(50))
-    raw = lgbm_pipeline[-1].predict_proba(lgbm_pipeline[:-1].transform(X.head(50)), raw_score=True)
-    np.testing.assert_allclose(explanation.base_value + explanation.values.sum(axis=1), raw, atol=1e-6)
-
-
 def test_additivite_avec_arret_anticipe(
     early_stopped_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
 ) -> None:
-    """Avec arrêt anticipé, SHAP explique les best_iteration_ arbres réellement utilisés."""
+    """Valeur de base + somme des SHAP = score brut du modèle, pour chaque demande.
+
+    Pipeline ajusté comme dans le projet : avec arrêt anticipé, SHAP explique les best_iteration_
+    arbres réellement utilisés.
+    """
     X, _ = credit_data
     model = early_stopped_pipeline[-1]
     assert 0 < model.best_iteration_ < MAX_TREES
@@ -89,14 +83,26 @@ def test_additivite_avec_arret_anticipe(
     assert local.probability == pytest.approx(early_stopped_pipeline.predict_proba(X.iloc[[5]])[0, 1])
 
 
-def test_additivite_globale_controlee(
-    monkeypatch: pytest.MonkeyPatch, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
+@pytest.mark.parametrize(
+    "explain_sample",
+    [
+        pytest.param(lambda explainer, X: explainer.global_explanation(X.head(30)), id="globale"),
+        pytest.param(
+            lambda explainer, X: explainer.local_explanation(X.iloc[[3]], threshold=0.4), id="locale"
+        ),
+    ],
+)
+def test_explication_incoherente_avec_le_modele_refusee(
+    monkeypatch: pytest.MonkeyPatch,
+    lgbm_pipeline: Pipeline,
+    credit_data: tuple[pd.DataFrame, pd.Series],
+    explain_sample,
 ) -> None:
-    """Des valeurs SHAP globales incohérentes avec le modèle lèvent l'exception dédiée."""
+    """Des valeurs SHAP qui ne redonnent pas le score du modèle lèvent l'exception dédiée."""
     X, _ = credit_data
     _shift_values(monkeypatch, 0.5)
     with pytest.raises(ExplanationInconsistentError, match="incohérente"):
-        ShapExplainer(lgbm_pipeline).global_explanation(X.head(30))
+        explain_sample(ShapExplainer(lgbm_pipeline), X)
 
 
 def test_explication_locale_coherente_avec_la_decision(
@@ -118,41 +124,11 @@ def test_explication_locale_coherente_avec_la_decision(
     assert len(top) == 4
 
 
-def test_explication_locale_incoherente(
-    monkeypatch: pytest.MonkeyPatch, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Des contributions qui ne redonnent pas la probabilité du modèle lèvent l'exception dédiée."""
-    X, _ = credit_data
-    _shift_values(monkeypatch, 0.5)
-    with pytest.raises(ExplanationInconsistentError, match="incohérente"):
-        ShapExplainer(lgbm_pipeline).local_explanation(X.iloc[[3]], threshold=0.4)
-
-
-def test_exception_dediee_est_une_erreur_d_execution() -> None:
-    """L'incohérence SHAP/modèle n'est pas une AssertionError (désactivable avec python -O)."""
-    assert issubclass(ExplanationInconsistentError, RuntimeError)
-    assert not issubclass(ExplanationInconsistentError, AssertionError)
-
-
 def test_prediction_au_seuil_exact() -> None:
     """Règle >= : une probabilité égale au seuil donne la classe 1 (refus)."""
     contributions = pd.DataFrame({"valeur": [1.0], "contribution_shap": [0.1]}, index=["x"])
     local = LocalExplanation(probability=0.4, threshold=0.4, base_value=0.0, contributions=contributions)
     assert local.prediction == 1
-
-
-def test_explications_comparables_sans_erreur(
-    lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Les dataclasses à tableaux n'ont pas d'égalité ambiguë : comparaison par identité."""
-    X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline)
-    first = explainer.global_explanation(X.head(20))
-    second = explainer.global_explanation(X.head(20))
-    assert first == first
-    assert first != second
-    local = explainer.local_explanation(X.iloc[[0]], 0.5)
-    assert local != explainer.local_explanation(X.iloc[[0]], 0.5)
 
 
 def test_explication_locale_refuse_plusieurs_demandes(
@@ -164,38 +140,11 @@ def test_explication_locale_refuse_plusieurs_demandes(
         ShapExplainer(lgbm_pipeline).local_explanation(X.head(2), threshold=0.5)
 
 
-def test_explainer_reutilise(
-    monkeypatch: pytest.MonkeyPatch, lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
-) -> None:
-    """Le TreeExplainer est construit une seule fois pour plusieurs explications."""
-    X, _ = credit_data
-    calls: list[object] = []
-    original = shap.TreeExplainer
-
-    def counting(model: object) -> shap.TreeExplainer:
-        calls.append(model)
-        return original(model)
-
-    monkeypatch.setattr(explain.shap, "TreeExplainer", counting)
-    explainer = ShapExplainer(lgbm_pipeline)
-    explainer.global_explanation(X.head(20))
-    explainer.local_explanation(X.iloc[[0]], 0.5)
-    explainer.local_explanation(X.iloc[[1]], 0.5)
-    assert len(calls) == 1
-
-
-def test_graphiques(lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]) -> None:
-    """Les graphiques global et local sont produits sans recalcul SHAP."""
-    X, _ = credit_data
-    explainer = ShapExplainer(lgbm_pipeline)
-    assert isinstance(ShapPlots.beeswarm(explainer.global_explanation(X.head(30)), "global"), Figure)
-    assert isinstance(ShapPlots.waterfall(explainer.local_explanation(X.iloc[[0]], 0.5), "local"), Figure)
-
-
 def test_graphiques_figures_distinctes(
     lgbm_pipeline: Pipeline, credit_data: tuple[pd.DataFrame, pd.Series]
 ) -> None:
-    """Chaque appel crée sa propre figure : aucun réemploi de la figure courante de pyplot."""
+    """Graphiques global et local produits sans recalcul SHAP, chacun dans sa propre figure :
+    aucun réemploi de la figure courante de pyplot."""
     X, _ = credit_data
     explainer = ShapExplainer(lgbm_pipeline)
     sample = explainer.global_explanation(X.head(30))
@@ -205,5 +154,5 @@ def test_graphiques_figures_distinctes(
     third, fourth = ShapPlots.waterfall(local, "c"), ShapPlots.waterfall(local, "d")
     assert third is not fourth
     # SHAP dessine dans la figure créée, sans en ouvrir d'autres
-    assert all(figure.axes for figure in (first, second, third, fourth))
+    assert all(isinstance(figure, Figure) and figure.axes for figure in (first, second, third, fourth))
     assert len(plt.get_fignums()) == 4

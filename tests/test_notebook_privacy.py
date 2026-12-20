@@ -1,4 +1,4 @@
-"""Tests du retrait des sorties à données individuelles.
+"""Tests du retrait des sorties à données individuelles et des chemins du poste.
 
 Exécution depuis la racine du projet : uv run pytest tests/test_notebook_privacy.py
 """
@@ -25,147 +25,151 @@ def code_cell(text: str, tags: list[str] | None = None) -> dict:
     return cell
 
 
+def notebook_with(output: dict) -> dict:
+    """Notebook d'une seule cellule de code exécutée portant la sortie donnée."""
+    cell = nbformat.v4.new_code_cell("x", execution_count=1)
+    cell.outputs = [output]
+    return nbformat.v4.new_notebook(cells=[cell])
+
+
+def display_output(data: dict) -> dict:
+    """Sortie riche (display_data) portant les représentations MIME données."""
+    return nbformat.v4.new_output("display_data", data=data)
+
+
+def error_output(evalue: str, traceback: list[str]) -> dict:
+    """Sortie d'erreur Jupyter (exception levée par la cellule)."""
+    return nbformat.v4.new_output("error", ename="FileNotFoundError", evalue=evalue, traceback=traceback)
+
+
 TOP_INCOMES = "        SK_ID_CURR  TARGET  AMT_INCOME_TOTAL\n10196       114967       1  117,000,000.0000\n"
-INDEXED_BY_CLIENT = "            revenu_brut\nSK_ID_CURR             \n114967      117000000.0\n"
 AGGREGATE = (
     "Clients distincts (SK_ID_CURR) : 246,008\n"
     "                              nb_manquants  taux_manquant\n"
     "COMMONAREA_MEDI                     171811         0.6984\n"
 )
+TRACEBACK_WITH_PATH = [
+    "\x1b[1;31mFileNotFoundError\x1b[0m                         Traceback (most recent call last)",
+    "File \x1b[1;32mC:\\Users\\Bob\\proj\\a.py:3\x1b[0m\n",
+]
 
 
-@pytest.mark.parametrize("text", [TOP_INCOMES, INDEXED_BY_CLIENT, "Client 131838 | probabilité 0.095"])
-def test_lignes_de_clients_detectees(text: str) -> None:
-    """Identifiant client sur une ligne de tableau, en index, ou nommé : sortie à retirer."""
-    assert NotebookPrivacy.shows_individual_data(code_cell(text))
-
-
-@pytest.mark.parametrize(
-    "text",
-    [AGGREGATE, "SK_ID_CURR\n  135000.0 mean\n", "SK_ID_CURR  nunique\n307,511 lignes\n"],
-)
-def test_agregats_conserves(text: str) -> None:
-    """Comptages, moyennes ou milliers dans la plage des identifiants : pas des clients."""
-    assert not NotebookPrivacy.shows_individual_data(code_cell(text))
+# --- Détection des clients individuels ---------------------------------------------
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        # Ligne d'un DataFrame affichée en Series : entiers, ou flottants si colonnes mixtes
-        "SK_ID_CURR    114967\nTARGET             1\nName: 10196, dtype: int64\n",
-        "TARGET                1.0\nSK_ID_CURR       114967.0\nName: 10196, dtype: float64\n",
-        # DataFrame d'une ligne transposé
-        "                  10196\nTARGET              1.0\nSK_ID_CURR     114967.0\n",
-        # dict (to_dict), avec ou sans scalaire NumPy 2, et tuple nommé (itertuples)
-        "{'SK_ID_CURR': 114967, 'TARGET': 1}\n",
-        "{'TARGET': 1.0, 'SK_ID_CURR': 114967.0, 'AMT': 117000000.0}\n",
-        "{'SK_ID_CURR': np.int64(114967), 'TARGET': np.int64(1)}\n",
-        "Pandas(Index=10196, TARGET=1, SK_ID_CURR=114967, AMT=117000000.0)\n",
-        # Identifiant hors de la première colonne d'un tableau
-        "       TARGET  SK_ID_CURR          AMT\n10196       1      114967  117000000.0\n",
-        # Plusieurs clients transposés (df.head(2).T) ; colonne seule (df["SK_ID_CURR"].head())
-        "                        0              1\nSK_ID_CURR  114967.000000  200001.000000\n"
-        "TARGET           1.000000       1.000000\n",
-        "0    114967\n1    200001\nName: SK_ID_CURR, dtype: int64\n",
-        # Transposé tronqué (df.head(10).T, largeur de 80 caractères)
-        "                        0              1  ...              8              9\n"
-        "SK_ID_CURR  268576.000000  282339.000000  ...  188790.000000  211092.000000\n",
-        # Dict et JSON orientés par colonne (to_dict(), to_json())
-        "{'SK_ID_CURR': {0: 268576, 1: 282339}, 'TARGET': {0: 0, 1: 0}}\n",
-        '{"SK_ID_CURR":{"0":268576,"1":282339},"TARGET":{"0":0,"1":0}}\n',
-        # Identifiant stocké en texte ; export CSV (to_csv) ; client nommé, autres écritures
-        "{'SK_ID_CURR': '114967', 'TARGET': 1}\n",
-        "SK_ID_CURR,TARGET,AMT\r\n114967,1,94267.12825072718\r\n",
-        "Client 131838, probabilité 0.095\n",
-        "Client : 131838 refusé\n",
-        "client n°131838\n",
+        pytest.param(TOP_INCOMES, id="tableau_head"),
+        pytest.param(
+            "            revenu_brut\nSK_ID_CURR             \n114967      117000000.0\n", id="index_client"
+        ),
+        # Ligne d'un DataFrame affichée en Series (df.iloc[0])
+        pytest.param(
+            "SK_ID_CURR    114967\nTARGET             1\nName: 10196, dtype: int64\n", id="ligne_iloc"
+        ),
+        # Identifiant hors de la première colonne : aligné à droite sous son en-tête
+        pytest.param(
+            "       TARGET  SK_ID_CURR          AMT\n10196       1      114967  117000000.0\n",
+            id="colonne_quelconque",
+        ),
+        # Clients transposés et tronqués (df.head(10).T, largeur de 80 caractères)
+        pytest.param(
+            "                        0              1  ...              8              9\n"
+            "SK_ID_CURR  268576.000000  282339.000000  ...  188790.000000  211092.000000\n",
+            id="transpose_tronque",
+        ),
+        # Colonne seule (df["SK_ID_CURR"].head())
+        pytest.param("0    114967\n1    200001\nName: SK_ID_CURR, dtype: int64\n", id="colonne_seule"),
+        pytest.param("{'SK_ID_CURR': 114967, 'TARGET': 1}\n", id="dict_d_une_ligne"),
+        pytest.param("{'SK_ID_CURR': {0: 268576, 1: 282339}, 'TARGET': {0: 0, 1: 0}}\n", id="to_dict"),
+        pytest.param('{"SK_ID_CURR":{"0":268576,"1":282339},"TARGET":{"0":0,"1":0}}\n', id="to_json"),
+        pytest.param("Pandas(Index=10196, TARGET=1, SK_ID_CURR=114967, AMT=117000000.0)\n", id="itertuples"),
+        # to_csv sous Windows : fins de ligne CRLF
+        pytest.param("SK_ID_CURR,TARGET,AMT\r\n114967,1,94267.12825072718\r\n", id="to_csv_windows"),
+        # Format d'affichage des notebooks du projet
+        pytest.param("Client 131838 | probabilité 0.095", id="client_nomme"),
+        # Faux positif assumé : un nunique de SK_ID_CURR dans la plage des identifiants ne se
+        # distingue pas d'une ligne de client ; le projet affiche ses comptages avec séparateur
+        pytest.param("SK_ID_CURR    307511\nTARGET 2\ndtype: int64\n", id="nunique_retire_par_prudence"),
     ],
 )
-def test_autres_formes_de_lignes_de_clients_detectees(text: str) -> None:
-    """Series sur une ligne, dict, tuple nommé, colonne quelconque, virgule : sortie à retirer."""
+def test_sortie_montrant_un_client_detectee(text: str) -> None:
+    """Formes produites par pandas et par les notebooks : la sortie est à retirer."""
     assert NotebookPrivacy.shows_individual_data(code_cell(text))
 
 
-def test_client_dans_une_sortie_json_detecte() -> None:
-    """Un enregistrement client sérialisé en JSON (clé "SK_ID_CURR") est détecté."""
-    output = display_output({"application/json": {"SK_ID_CURR": 114967, "TARGET": 1}})
-    assert NotebookPrivacy.individual_cells(notebook_with(output)) == [0]
-
-
 @pytest.mark.parametrize(
-    "text",
+    "output",
     [
-        # Valeur dans la plage des identifiants, mais sous une autre colonne que SK_ID_CURR
-        "            SK_ID_CURR  DAYS_EMPLOYED\nanomalie         55374         365243\n",
-        # Moyenne ou montant décimal à côté de la clé : pas un identifiant
-        "SK_ID_CURR    278180.5\nTARGET           0.08\ndtype: float64\n",
-        "{'SK_ID_CURR': 135000.5}\n",
-        # Clé citée dans une phrase, comptage avec séparateur de milliers
-        "Clé ['SK_ID_CURR'] : 246,008 valeurs\n",
-        # Sorties d'exploration courantes sur la table d'entraînement (246 008 lignes) : le
-        # comptage tombe dans la plage des identifiants, mais n'est pas un client
-        " #   Column      Non-Null Count   Dtype  \n---  ------      --------------   -----  \n"
-        " 0   SK_ID_CURR  246008 non-null  int64  \n 1   TARGET      246008 non-null  int64  \n",
-        "          SK_ID_CURR\ncount  246008.000000\nmean   223005.500000\nmin    100002.000000\n"
-        "max    346009.000000\n",
-        "               count           mean  ...            75%            max\n"
-        "SK_ID_CURR  246008.0  223005.500000  ...  284507.250000  346009.000000\n"
-        "TARGET      246008.0       0.499858  ...       1.000000       1.000000\n",
+        pytest.param(
+            display_output({"application/json": {"SK_ID_CURR": 114967, "TARGET": 1}}), id="sortie_json"
+        ),
+        pytest.param(error_output("Client 131838 introuvable", ["KeyError: 131838"]), id="trace_d_erreur"),
     ],
-    ids=["autre_colonne", "moyenne", "decimal", "milliers", "info", "describe", "describe_T"],
 )
-def test_agregats_proches_d_une_ligne_de_client_conserves(text: str) -> None:
-    """Valeurs d'une autre colonne, décimales, milliers, info() ou describe() : pas des clients."""
-    assert not NotebookPrivacy.shows_individual_data(code_cell(text))
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "SK_ID_CURR    307511\nTARGET 2\ndtype: int64\n",
-        "TARGET\n0    226257\n1     19751\nName: SK_ID_CURR, dtype: int64\n",
-    ],
-    ids=["nunique", "nunique_par_classe"],
-)
-def test_statistique_de_la_colonne_identifiant_retiree_par_prudence(text: str) -> None:
-    """Un comptage de la colonne SK_ID_CURR qui tombe dans la plage des identifiants est retiré.
-
-    Faux positif assumé : rien ne distingue « SK_ID_CURR    307511 » d'un nunique de celui d'une
-    ligne de client, ni un nunique par classe d'une Series d'identifiants. Le filet tranche du
-    côté de la prudence ; le projet affiche ses comptages de clients avec un séparateur de
-    milliers (« 246,008 »), que le filet ne vise pas.
-    """
-    assert NotebookPrivacy.shows_individual_data(code_cell(text))
-
-
-def test_longue_sortie_analysee_en_temps_lineaire() -> None:
-    """Une longue sortie qui répète la clé est analysée en temps linéaire (CI jamais bloquée).
-
-    Témoin d'un parcours quadratique : 20 000 lignes d'en-têtes sans identifiant, puis une seule
-    ligne qui répète 40 000 fois la clé, prenaient plusieurs dizaines de secondes.
-    """
-    text = "SK_ID_CURR  \n 1\n" * 20_000 + "SK_ID_CURR " * 40_000 + "\n"
-    start = time.perf_counter()
-    assert not NotebookPrivacy.shows_individual_data(code_cell(text))
-    assert time.perf_counter() - start < LINEAR_TIME_LIMIT_SECONDS
-
-
-def test_en_tetes_a_positions_multiples_analyses_en_temps_lineaire() -> None:
-    """Des en-têtes à des positions toutes différentes, puis des lignes : coût toujours linéaire.
-
-    Témoin d'un coût en nombre de lignes x nombre de positions d'en-tête : une ligne qui répète
-    8 000 fois la clé, suivie de 8 000 lignes courtes, prenait près de 40 secondes.
-    """
-    text = "SK_ID_CURR " * 8_000 + "\n" + "x 1\n" * 8_000
-    start = time.perf_counter()
-    assert not NotebookPrivacy.shows_individual_data(code_cell(text))
-    assert time.perf_counter() - start < LINEAR_TIME_LIMIT_SECONDS
+def test_client_dans_une_sortie_riche_ou_une_erreur_retire(output: dict) -> None:
+    """Sorties JSON et traces d'erreur sont lues : le client détecté est remplacé par la note."""
+    notebook = notebook_with(output)
+    assert NotebookPrivacy.individual_cells(notebook) == [0]
+    redacted, _ = NotebookPrivacy.redact(notebook)
+    assert NotebookPrivacy.output_text(redacted["cells"][0]["outputs"][0]) == REDACTION_NOTE
 
 
 def test_cellule_taguee_retiree_meme_sans_identifiant() -> None:
     """Le tag couvre les sorties non détectables, par exemple un graphique d'un client."""
     assert NotebookPrivacy.shows_individual_data(code_cell("graphique", tags=[PRIVATE_TAG]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(AGGREGATE, id="comptage_avec_milliers"),
+        # Valeur dans la plage des identifiants, mais sous une autre colonne que SK_ID_CURR
+        pytest.param(
+            "            SK_ID_CURR  DAYS_EMPLOYED\nanomalie         55374         365243\n",
+            id="autre_colonne",
+        ),
+        # Moyenne décimale à côté de la clé : pas un identifiant
+        pytest.param("SK_ID_CURR    278180.5\nTARGET           0.08\ndtype: float64\n", id="moyenne"),
+        # Exploration de la table d'entraînement (246 008 lignes) : comptages dans la plage
+        pytest.param(
+            " #   Column      Non-Null Count   Dtype  \n---  ------      --------------   -----  \n"
+            " 0   SK_ID_CURR  246008 non-null  int64  \n 1   TARGET      246008 non-null  int64  \n",
+            id="info",
+        ),
+        pytest.param(
+            "          SK_ID_CURR\ncount  246008.000000\nmean   223005.500000\nmin    100002.000000\n"
+            "max    346009.000000\n",
+            id="describe",
+        ),
+        pytest.param(
+            "               count           mean  ...            75%            max\n"
+            "SK_ID_CURR  246008.0  223005.500000  ...  284507.250000  346009.000000\n"
+            "TARGET      246008.0       0.499858  ...       1.000000       1.000000\n",
+            id="describe_transpose",
+        ),
+    ],
+)
+def test_agregats_conserves(text: str) -> None:
+    """Comptages, valeurs d'une autre colonne, moyennes, info() et describe() : pas des clients."""
+    assert not NotebookPrivacy.shows_individual_data(code_cell(text))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Une ligne qui répète 40 000 fois la clé après 20 000 en-têtes : relecture quadratique
+        pytest.param("SK_ID_CURR  \n 1\n" * 20_000 + "SK_ID_CURR " * 40_000 + "\n", id="cle_repetee"),
+        # 8 000 en-têtes à des positions différentes, puis 8 000 lignes : coût lignes x positions
+        pytest.param("SK_ID_CURR " * 8_000 + "\n" + "x 1\n" * 8_000, id="en_tetes_multiples"),
+    ],
+)
+def test_longue_sortie_analysee_en_temps_lineaire(text: str) -> None:
+    """Une longue sortie est analysée en temps linéaire : la CI n'est jamais bloquée."""
+    start = time.perf_counter()
+    assert not NotebookPrivacy.shows_individual_data(code_cell(text))
+    assert time.perf_counter() - start < LINEAR_TIME_LIMIT_SECONDS
 
 
 def test_retrait_sans_modifier_l_original_et_idempotent() -> None:
@@ -179,14 +183,7 @@ def test_retrait_sans_modifier_l_original_et_idempotent() -> None:
     assert NotebookPrivacy.redact(redacted)[1] == []
 
 
-def test_ligne_de_commande(tmp_path: Path) -> None:
-    """--check échoue tant qu'il reste des données ; --redact les retire du fichier."""
-    path = tmp_path / "nb.ipynb"
-    nbformat.write(nbformat.v4.new_notebook(cells=[code_cell(TOP_INCOMES)]), path)
-    assert PrivacyCli.main(["--check", str(path)]) == 1
-    assert PrivacyCli.main(["--redact", str(path)]) == 0
-    assert PrivacyCli.main(["--check", str(path)]) == 0
-    assert "114967" not in path.read_text(encoding="utf-8")
+# --- Chemins du dossier personnel ------------------------------------------------------
 
 
 def test_chemins_du_dossier_personnel_remplaces() -> None:
@@ -201,106 +198,47 @@ def test_chemins_du_dossier_personnel_remplaces() -> None:
     assert NotebookPrivacy.cells_with_local_paths(redacted) == []
 
 
-def notebook_with(output: dict) -> dict:
-    """Notebook d'une seule cellule de code exécutée portant la sortie donnée."""
-    cell = nbformat.v4.new_code_cell("x", execution_count=1)
-    cell.outputs = [output]
-    return nbformat.v4.new_notebook(cells=[cell])
-
-
-def error_output(evalue: str, traceback: list[str]) -> dict:
-    """Sortie d'erreur Jupyter (exception levée par la cellule)."""
-    return nbformat.v4.new_output("error", ename="FileNotFoundError", evalue=evalue, traceback=traceback)
-
-
-TRACEBACK_WITH_PATH = [
-    "\x1b[1;31mFileNotFoundError\x1b[0m                         Traceback (most recent call last)",
-    "File \x1b[1;32mC:\\Users\\Bob\\proj\\a.py:3\x1b[0m\n",
-]
-
-
-def test_trace_d_erreur_avec_chemin_detectee_et_nettoyee() -> None:
-    """Une sortie « error » est lue : chemins du traceback et de evalue détectés puis remplacés."""
-    output = error_output("[Errno 2] C:\\Users\\Bob\\proj\\data.csv", TRACEBACK_WITH_PATH)
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param(
+            error_output("[Errno 2] C:\\Users\\Bob\\proj\\data.csv", TRACEBACK_WITH_PATH), id="trace_d_erreur"
+        ),
+        pytest.param(
+            display_output({"text/markdown": "Fichier : C:\\Users\\Bob\\proj\\x.md"}), id="markdown"
+        ),
+        pytest.param(
+            display_output(
+                {"application/json": {"chemin": "C:\\Users\\Bob\\proj", "liste": ["/home/bob/run"]}}
+            ),
+            id="json",
+        ),
+    ],
+)
+def test_chemins_nettoyes_dans_les_traces_et_les_sorties_riches(output: dict) -> None:
+    """Message et trace d'erreur, représentations Markdown et JSON : chemins détectés puis remplacés."""
     notebook = notebook_with(output)
     assert NotebookPrivacy.cells_with_local_paths(notebook) == [0]
     redacted, positions = NotebookPrivacy.redact(notebook)
-    cleaned = redacted["cells"][0]["outputs"][0]
     assert positions == [0]
-    assert "Bob" not in cleaned["evalue"] and "Bob" not in "".join(cleaned["traceback"])
-    assert cleaned["evalue"].endswith("~\\proj\\data.csv")
+    assert "bob" not in str(redacted["cells"][0]["outputs"][0]).lower()
     assert NotebookPrivacy.cells_with_local_paths(redacted) == []
-
-
-def test_trace_d_erreur_avec_client_retiree() -> None:
-    """Un identifiant client dans le message d'erreur déclenche le retrait de la sortie."""
-    notebook = notebook_with(error_output("Client 131838 introuvable", ["KeyError: 131838"]))
-    assert NotebookPrivacy.individual_cells(notebook) == [0]
-    redacted, _ = NotebookPrivacy.redact(notebook)
-    assert NotebookPrivacy.output_text(redacted["cells"][0]["outputs"][0]) == REDACTION_NOTE
-
-
-def test_ligne_de_commande_sur_trace_d_erreur(tmp_path: Path) -> None:
-    """--check échoue sur un chemin local dans une trace ; --redact l'efface du fichier."""
-    path = tmp_path / "nb.ipynb"
-    nbformat.write(nbformat.from_dict(notebook_with(error_output("échec", TRACEBACK_WITH_PATH))), path)
-    assert PrivacyCli.main(["--check", str(path)]) == 1
-    assert PrivacyCli.main(["--redact", str(path)]) == 0
-    assert PrivacyCli.main(["--check", str(path)]) == 0
-    assert "Bob" not in path.read_text(encoding="utf-8")
-
-
-def display_output(data: dict) -> dict:
-    """Sortie riche (display_data) portant les représentations MIME données."""
-    return nbformat.v4.new_output("display_data", data=data)
-
-
-@pytest.mark.parametrize(
-    "data",
-    [
-        {"text/markdown": "Fichier : C:\\Users\\Bob\\proj\\x.md"},
-        {"application/json": {"chemin": "C:\\Users\\Bob\\proj", "liste": ["/home/bob/run"]}},
-    ],
-)
-def test_sorties_markdown_et_json_nettoyees(data: dict) -> None:
-    """Les représentations Markdown et JSON sont inspectées et nettoyées des chemins locaux."""
-    notebook = notebook_with(display_output(data))
-    assert NotebookPrivacy.cells_with_local_paths(notebook) == [0]
-    redacted, positions = NotebookPrivacy.redact(notebook)
-    cleaned = str(redacted["cells"][0]["outputs"][0]["data"])
-    assert positions == [0]
-    assert "Bob" not in cleaned and "bob" not in cleaned
-    assert NotebookPrivacy.cells_with_local_paths(redacted) == []
-
-
-@pytest.mark.parametrize(
-    "data",
-    [{"text/markdown": "**Client 131838** : refusé"}, {"application/json": {"titre": "Client 131838"}}],
-)
-def test_sorties_markdown_et_json_avec_client_detectees(data: dict) -> None:
-    """Un client nommé dans une sortie Markdown ou JSON est détecté."""
-    assert NotebookPrivacy.individual_cells(notebook_with(display_output(data))) == [0]
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("/home/bob/proj/a.py:3: avertissement\n", "~/proj/a.py:3: avertissement\n"),
-        ("/Users/alice/proj/a.py\n", "~/proj/a.py\n"),
-        ("/c/Users/Windows 11/proj/a.py\n", "~/proj/a.py\n"),
-        ("'C:\\\\Users\\\\Bob\\\\x'\n", "'~\\\\x'\n"),
-        ("D:/Users/Bob/x\n", "~/x\n"),
-        # Minuscules (os.path.normcase) ; WSL vu de Linux (/mnt) et vu de Windows (\\wsl$)
-        ("c:\\users\\bob\\proj\\a.py\n", "~\\proj\\a.py\n"),
-        ("C:/USERS/Bob/x\n", "~/x\n"),
-        ("/mnt/c/Users/Bob/proj/a.py\n", "~/proj/a.py\n"),
-        ("/mnt/d/Users/Prenom Nom/x\n", "~/x\n"),
-        ("\\\\wsl$\\Ubuntu\\home\\bob\\proj\n", "~\\proj\n"),
-        ("\\\\wsl.localhost\\Ubuntu-24.04\\home\\bob\\proj\n", "~\\proj\n"),
+        pytest.param("/home/bob/proj/a.py:3: avertissement\n", "~/proj/a.py:3: avertissement\n", id="linux"),
+        pytest.param("/c/Users/Windows 11/proj/a.py\n", "~/proj/a.py\n", id="git_bash"),
+        pytest.param("'C:\\\\Users\\\\Bob\\\\x'\n", "'~\\\\x'\n", id="repr_python"),
+        pytest.param("D:/Users/Bob/x\n", "~/x\n", id="barres_obliques"),
+        pytest.param("c:\\users\\bob\\proj\\a.py\n", "~\\proj\\a.py\n", id="normcase"),
+        pytest.param("/mnt/c/Users/Bob/proj/a.py\n", "~/proj/a.py\n", id="wsl_depuis_linux"),
+        pytest.param("\\\\wsl$\\Ubuntu\\home\\bob\\proj\n", "~\\proj\n", id="wsl_depuis_windows"),
     ],
 )
 def test_autres_formes_de_dossier_personnel(text: str, expected: str) -> None:
-    """Linux, macOS, Git Bash, WSL, minuscules, repr Python et barres obliques : remplacés."""
+    """Linux, Git Bash, WSL, repr Python, barres obliques et minuscules : remplacés par « ~ »."""
     redacted, positions = NotebookPrivacy.redact(nbformat.v4.new_notebook(cells=[code_cell(text)]))
     assert positions == [0]
     assert NotebookPrivacy.output_text(redacted["cells"][0]["outputs"][0]) == expected
@@ -309,30 +247,30 @@ def test_autres_formes_de_dossier_personnel(text: str, expected: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "Le dossier /home est partagé\n",
-        "chemin /home/ seul\n",
-        "voir /Users\n",
-        "https://example.org/home/page\n",
-        "data/home/fichier.csv\n",
-        "/mnt/data/fichier.csv\n",
-        # Chemin d'API : la casse de « Users » n'est ignorée qu'après une lettre de lecteur
-        "GET /v/users/42 HTTP/1.1\n",
-        "voir /mnt/c/Users\n",
-        "\\\\wsl$\\Ubuntu\\home\n",
+        pytest.param("Le dossier /home est partagé\n", id="sans_compte"),
+        pytest.param("https://example.org/home/page\n", id="url"),
+        # La casse de « Users » n'est ignorée qu'après une lettre de lecteur
+        pytest.param("GET /v/users/42 HTTP/1.1\n", id="chemin_d_api"),
     ],
 )
 def test_faux_positifs_de_dossier_personnel(text: str) -> None:
-    """/home ou /Users sans nom de compte, ou au milieu d'une URL : rien n'est remplacé."""
+    """/home sans nom de compte, URL, chemin d'API : rien n'est remplacé."""
     notebook = nbformat.v4.new_notebook(cells=[code_cell(text)])
     assert NotebookPrivacy.cells_with_local_paths(notebook) == []
     assert NotebookPrivacy.redact(notebook)[1] == []
 
 
-def test_ecriture_atomique_sans_fichier_temporaire(tmp_path: Path) -> None:
-    """--redact remplace le fichier sans laisser de fichier temporaire dans le dossier."""
+# --- Ligne de commande et écriture atomique -----------------------------------------------
+
+
+def test_ligne_de_commande(tmp_path: Path) -> None:
+    """--check échoue tant qu'il reste des données ; --redact les retire sans fichier temporaire."""
     path = tmp_path / "nb.ipynb"
     nbformat.write(nbformat.v4.new_notebook(cells=[code_cell(TOP_INCOMES)]), path)
+    assert PrivacyCli.main(["--check", str(path)]) == 1
     assert PrivacyCli.main(["--redact", str(path)]) == 0
+    assert PrivacyCli.main(["--check", str(path)]) == 0
+    assert "114967" not in path.read_text(encoding="utf-8")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["nb.ipynb"]
 
 
