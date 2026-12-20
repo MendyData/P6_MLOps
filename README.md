@@ -118,9 +118,17 @@ uv run jupyter nbconvert --to notebook --execute --output-dir reports/controle n
 Remove-Item Env:P6_QUICK_RUN
 ```
 
-Le code (`src/`, `tests/`, `scripts/`, `pyproject.toml`, `uv.lock`) doit être **commité avant
-l'exécution complète** : le run est étiqueté avec son commit, et la garde de promotion du
-notebook 04 refuse un modèle entraîné sur du code non commité, qu'aucun commit ne reproduirait.
+Les copies publiées dans `reports/controle/` proviennent de l'exécution de contrôle du
+10 décembre 2026 (commit a2f262e) : leur texte précède les révisions ultérieures des notebooks,
+et la prochaine exécution de contrôle les régénère.
+
+Le code (`src/`, `tests/`, `scripts/`, `pyproject.toml`, `uv.lock`) et les cellules de code du
+notebook `notebooks/03_modelisation.ipynb` doivent être **commités avant l'exécution
+complète** : le run est étiqueté avec son commit (`git_commit`), l'état du code
+(`code_non_commite`) et l'identité du notebook 03 avec sa version commitée
+(`notebook_commite`). La garde de promotion du notebook 04 refuse un modèle entraîné sur du
+code ou un notebook non commité, qu'aucun commit ne reproduirait. Aucun fichier de `src/` ne doit changer pendant l'exécution : le dossier est copié
+dans le modèle à la partie 10 du notebook 03.
 
 Avant tout commit, retirer les sorties qui montrent des clients individuels (vérifié par la CI) :
 
@@ -138,7 +146,9 @@ uv run python scripts/notebook_privacy.py --redact (Get-ChildItem notebooks\*.ip
   HistGradientBoosting, LightGBM et perceptron multicouche (activations ReLU et tanh comparées).
   Les modèles à moins de 1 % du meilleur coût out-of-fold (`COST_EQUIVALENCE_MARGIN`) sont jugés
   équivalents ; le moins coûteux est optimisé, sauf si un autre s'entraîne au moins 1,5 fois plus
-  vite (`MIN_SPEEDUP_RATIO`), ce qui rend le choix indépendant des petites variations de temps.
+  vite (`MIN_SPEEDUP_RATIO`), ce qui rend le choix stable face aux petites variations de temps.
+  Ce ratio a été fixé le 8 décembre 2026, après les exécutions des 7 et 8 décembre : il n'était
+  pas défini avant les expériences et ne change pas le modèle retenu (ADR-0003).
 - **Déséquilibre des classes** : aucune correction, pondération (`class_weight`) et
   sous-échantillonnage limité aux plis d'entraînement sont comparés ; à moins de 1 % du meilleur
   coût, l'option aux probabilités les mieux calibrées (Brier) est retenue.
@@ -167,12 +177,16 @@ uv run python scripts/notebook_privacy.py --redact (Get-ChildItem notebooks\*.ip
 
 ## Résultats
 
-Exécution complète du 7 décembre 2026 (2 h 53 pour le notebook 03 sur le poste de
-développement, 43 runs MLflow sous `execution_2026-12-07_1247`).
+Exécution complète du 10 décembre 2026 (3 h 43 pour le notebook 03 sur le poste de
+développement, 43 runs MLflow sous `execution_2026-12-10_1142`). Elle reproduit au millionième
+celle du 7 décembre (seuil, coût et AUC du holdout) : le regroupement du code en classes ne
+change aucun résultat.
 
 **Modèle retenu** : LightGBM sur les 185 variables, sans correction du déséquilibre (probabilités
 calibrées, déséquilibre traité par le seuil), 15 feuilles par arbre, 2 409 arbres, seuil de
-décision 0,085. Version 4 de `home-credit-scoring`, alias `champion`.
+décision 0,085. Version 5 de `home-credit-scoring`, alias `champion` (la version 4, aux
+prédictions identiques mais avec son propre exemple d'entrée et sa signature, reste enregistrée
+pour un retour arrière).
 
 | | OOF (train, 5 plis) | Holdout (61 503 demandes) |
 |---|---|---|
@@ -188,17 +202,19 @@ décision 0,085. Version 4 de `home-credit-scoring`, alias `champion`.
   Au seuil de 0,5, le même modèle coûterait 0,7724 par demande en OOF (0,7 % de refus), avec une
   meilleure accuracy (0,920 contre 0,736) : l'accuracy ne mesure pas le coût.
 - **Choix mesurés** : HistGradientBoosting et LightGBM sont équivalents (écart de coût de
-  0,26 %), LightGBM est 2,3 fois plus rapide ; « aucune correction » et pondération des classes sont
-  équivalentes, la première a le meilleur Brier (0,066 contre 0,172) ; aucun bloc de variables
-  n'est retiré ; le seuil optimal (0,085) est proche du seuil théorique 1/11.
+  0,26 %), LightGBM est 2,3 à 3,0 fois plus rapide selon l'exécution ; « aucune correction » et
+  pondération des classes sont équivalentes, la première a le meilleur Brier (0,066 contre
+  0,172) ; aucun bloc de variables n'est retiré ; le seuil optimal (0,085) est proche du seuil
+  théorique 1/11.
 - **Contrôles** : AUC d'apprentissage 0,834 contre 0,791 sur le holdout, aucune AUC au-dessus de
   0,82 ; valeurs du holdout stables d'une exécution à l'autre (AUC de 0,7912 à 0,7918, coût de
-  0,4786 à 0,4815).
+  0,4786 à 0,4815), identiques au millionième entre les exécutions des 7 et 10 décembre.
 - **Limites** : le holdout a déjà été lu par des exécutions antérieures (mesure confirmatoire) ;
   le coût OOF du modèle retenu est optimiste (sélection sur les mêmes plis) ; le seuil dépend du
   rapport de coût supposé (seuil optimal de 0,17 pour un rapport de 5, de 0,05 pour 20) ; le
-  modèle est moins bon sur les crédits renouvelables (AUC 0,767) et utilise le genre ; le serving
-  n'est testé qu'en local.
+  modèle est moins bon sur les crédits renouvelables (AUC 0,767) et utilise le genre : parmi les
+  demandes sans défaut, 34,4 % des hommes sont refusés contre 21,4 % des femmes (mesures par
+  cohorte, ADR-0011) ; le serving n'est testé qu'en local.
 
 Lectures détaillées et bilans : notebooks 03 (parties 2 à 12) et 04 (partie 7).
 
@@ -221,7 +237,8 @@ d'AUC de l'arrêt anticipé, importance native) ; dans les validations croisées
 un modèle inutile à chaque pli. Le run `modele_final` ajoute le seuil retenu, les métriques du
 holdout, les figures de calibration et SHAP, les importances, la politique de décision et le
 modèle. Tous les runs portent des étiquettes de provenance (commit Git, code non commité,
-versions des bibliothèques, empreinte du notebook).
+versions des bibliothèques, système et processeur, empreinte du notebook et son identité avec
+la version commitée : `notebook_commite`).
 
 ## Model Registry et serving
 
@@ -243,7 +260,7 @@ Le notebook 04 :
 3. promeut la version en `champion` par `ModelRegistryManager.promote`, sous le contrôle d'une
    garde : ROC-AUC non suspecte, serving validé, coût inférieur à la meilleure politique triviale,
    écart de coût out-of-fold / holdout sous trois erreurs-types de cet écart (environ 0,021),
-   code et notebook commités et, face au champion en place,
+   code et notebook 03 commités et, face au champion en place,
    mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle)
    et coût out-of-fold au plus 1 % au-dessus du sien (marge d'équivalence pratique
    `COST_EQUIVALENCE_MARGIN`, fixée à l'avance). Le champion remplacé est noté
@@ -272,8 +289,9 @@ Chargement de la version champion depuis Python :
 
 - vérifie le verrou des dépendances (`uv lock --check`) et installe l'environnement figé ;
 - vérifie que `requirements.txt` correspond toujours à l'export de `uv.lock` ;
-- lance ruff (règles et formatage) sur `src/`, `scripts/` et `tests/`, et mypy en mode strict
-  sur `src/` et `scripts/` ;
+- lance ruff (règles sur `src/`, `scripts/`, `tests/` et les notebooks ; formatage sur les trois
+  dossiers, les notebooks n'étant jamais reformatés), puis mypy en mode strict sur `src/` et
+  `scripts/` ;
 - vérifie qu'aucun notebook publié ne contient de données individuelles ;
 - exécute les tests sous Linux avec un seuil de couverture de 80 %, y compris un test
   d'intégration du serveur MLflow sur PostgreSQL ;
@@ -296,7 +314,7 @@ Depuis la racine du projet :
 | Régénérer `requirements.txt` après un changement de `uv.lock` | `uv export --frozen --no-hashes --no-dev --no-emit-project --format requirements-txt -o requirements.txt` |
 | Tests et couverture | `uv run pytest --cov` |
 | Tests rapides, sans démarrage de serveur ni de base | `uv run pytest -m "not integration"` |
-| Règles et formatage | `uv run ruff check src scripts tests` ; `uv run ruff format --check src scripts tests` |
+| Règles et formatage | `uv run ruff check src scripts tests notebooks` ; `uv run ruff format --check src scripts tests` (notebooks analysés, jamais reformatés) |
 | Typage strict | `uv run mypy` |
 | Confidentialité des notebooks | `uv run python scripts/notebook_privacy.py --check (Get-ChildItem notebooks\*.ipynb, reports\controle\*.ipynb).FullName` |
 | Serveur et interface MLflow | `powershell -ExecutionPolicy Bypass -File scripts\start_mlflow_server.ps1`, puis `http://127.0.0.1:5000` |

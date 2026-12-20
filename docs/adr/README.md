@@ -17,3 +17,4 @@ ADR fixent les règles qui encadrent ces choix. Gabarit : [template.md](template
 | [0008](0008-journalisation-mlflow.md) | Journalisation MLflow et provenance des runs | acceptée | 2026-12-07 |
 | [0009](0009-modele-servi-et-serving.md) | Modèle servi, serving local et promotion | acceptée | 2026-12-07 |
 | [0010](0010-regroupement-en-classes.md) | Regroupement des fonctions en classes et compatibilité des modèles enregistrés | acceptée | 2026-12-08 |
+| [0011](0011-genre-conserve-et-cohortes.md) | Genre conservé dans les variables du modèle et mesures par cohorte | acceptée | 2026-12-10 |

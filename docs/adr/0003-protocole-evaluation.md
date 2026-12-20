@@ -17,14 +17,23 @@ de l'ordre du bruit de la validation croisée.
 2. **Sélection** : tous les choix (modèle, déséquilibre, variables, hyperparamètres, seuil) se
    font sur les mêmes 5 plis `StratifiedKFold` du développement, à partir des prédictions
    out-of-fold. Les transformations sont ajustées dans des pipelines, pli par pli.
-3. **Comparaisons** : deux règles, fixées avant les expériences, selon la question posée.
+3. **Comparaisons** : deux règles selon la question posée. La marge d'équivalence est fixée
+   avant les premières expériences ; la règle de l'erreur-type remplace, le 2026-12-07, un
+   seuil fixe sur les écarts (alternative 3).
    - *Choix entre solutions de rechange* (algorithme, traitement du déséquilibre) : des coûts
      OOF à moins de 1 % l'un de l'autre (`COST_EQUIVALENCE_MARGIN`, `src/config.py`) sont jugés
      équivalents et départagés par un second critère qui a une valeur propre (temps
-     d'entraînement, calibration des probabilités). Pour l'algorithme, le moins coûteux est
-     retenu, sauf si un autre s'entraîne au moins 1,5 fois plus vite (`MIN_SPEEDUP_RATIO`) :
-     les temps varient d'une exécution à l'autre, et ce ratio net rend le choix déterministe.
-     La même marge sert à la garde de promotion du registre (ADR-0009).
+     d'entraînement, calibration des probabilités). Pour l'algorithme, la règle initiale,
+     fixée avant de lire les résultats, retenait le plus rapide des modèles équivalents. Elle
+     est révisée le 2026-12-08, après les exécutions des 7 et 8 décembre : le moins coûteux est
+     retenu, sauf si un autre dure au moins 1,5 fois moins longtemps en validation croisée
+     (`MIN_SPEEDUP_RATIO`). Les temps varient d'une exécution à l'autre ; ce ratio rend le
+     choix stable face aux petites variations, sans le rendre indépendant du temps mesuré.
+     Le ratio a été choisi après ces deux exécutions (LightGBM 2,3 et 2,9 fois plus rapide
+     que HistGradientBoosting) et ne change pas le modèle retenu : LightGBM selon les deux
+     règles. Il est appliqué dans le code par le commit a2f262e du 10 décembre 2026, avant
+     l'exécution complète de ce jour. La même marge sert à la garde de promotion du registre
+     (ADR-0009).
    - *Retrait d'un bloc de variables* : la variante est comparée à la référence pli par pli ; un
      écart d'AUC ou de coût inférieur à une erreur-type de la différence entre plis n'est pas
      distingué du hasard, et le modèle le plus simple l'emporte (règle de l'erreur-type,
@@ -35,7 +44,10 @@ de l'ordre du bruit de la validation croisée.
 4. **Holdout en lecture** : il ne sert à aucun choix. Il est lu par l'exécution complète du
    notebook 03 pour l'évaluation finale, puis de façon descriptive pour l'explicabilité. Il a déjà
    été lu par des exécutions antérieures (versions précédentes du projet) : la mesure est
-   **confirmatoire**, pas vierge, et c'est déclaré dans le notebook 03.
+   **confirmatoire**, pas vierge, et c'est déclaré dans le notebook 03. Décompte : au moins sept
+   lectures avant l'exécution complète du 10 décembre 2026, qui en est donc au moins la
+   huitième ; elle a reproduit au millionième les mesures de celle du 7 décembre, et aucun choix
+   n'en dépend.
 5. **Mode de contrôle** (`P6_QUICK_RUN=1`) : 20 % du développement, jeu d'évaluation de
    substitution tiré du développement ; `holdout.parquet` n'est jamais ouvert
    (`ModelingDataLoader`, testé par `tests/test_modeling_data.py`). Ses métriques ne sont jamais
@@ -65,8 +77,8 @@ de l'ordre du bruit de la validation croisée.
 - **Avantages** : une seule règle dans tout le protocole.
 - **Inconvénients** : les algorithmes sont comparés avec leurs hyperparamètres par défaut ; la
   question est « lequel optimiser », et un écart de moins de 1 % entre modèles non optimisés est
-  plus petit que le gain de l'optimisation (environ 2 %), alors que le temps d'entraînement est
-  multiplié par une centaine dans la recherche. Pour la garde de promotion, les versions ne
+  plus petit que le gain de l'optimisation (environ 2 % attendus, 1,4 % mesurés), alors que le
+  temps d'entraînement est multiplié par une centaine dans la recherche. Pour la garde de promotion, les versions ne
   conservent pas leurs coûts par pli : la comparaison appariée est impossible, et l'erreur-type
   non appariée du candidat élargirait la marge pour un candidat instable.
 - **Raison du rejet** : la règle de l'erreur-type est gardée pour la seule question à laquelle

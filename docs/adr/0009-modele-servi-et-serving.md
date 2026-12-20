@@ -17,8 +17,10 @@ fait sous Windows.
   Il est journalisé avec `code_paths=src`, une signature et un exemple d'entrée construits sur
   une demande synthétique (`SyntheticRequest` : médianes, arrondies pour les variables entières,
   et modalités les plus fréquentes du train), pour ne publier aucune demande réelle avec le
-  modèle ; la signature exige toutes les variables et accepte les valeurs manquantes. L'entrée
-  est le vecteur des variables déjà calculées.
+  modèle. La signature exige toutes les variables ; elle accepte les valeurs manquantes dans
+  les variables décimales et qualitatives ; dans les variables entières, qui n'en comptaient
+  aucune à l'entraînement, `CreditScoringModel` refuse la demande (refus couvert par
+  `tests/test_scoring.py`). L'entrée est le vecteur des variables déjà calculées.
 - **Registre** (`ModelRegistryManager`, `src/modeling/registry.py`) : enregistrement idempotent
   du run final, tags de documentation (seuil, coûts, performances, données, commit), alias
   `candidate` puis `champion` ; les stages, dépréciés depuis MLflow 2.9, ne sont pas utilisés.
@@ -28,7 +30,7 @@ fait sous Windows.
   environ 0,021 sur les effectifs du projet ; tags absents : refus). Cette tolérance mesure le
   bruit d'échantillonnage : elle ne détecte qu'un écart supérieur à environ 4 % du coût, et un
   optimisme plus faible du coût OOF (sélection sur les mêmes plis) passe inaperçu. Code et
-  notebook commités,
+  notebook 03 commités,
   et face au champion en place : mêmes données et mêmes coûts, coût OOF au plus 1 % au-dessus de
   celui du champion (`COST_EQUIVALENCE_MARGIN`, marge d'équivalence pratique fixée à l'avance,
   la même que pour le choix de l'algorithme, ADR-0003). La marge ne dépend pas du candidat :
