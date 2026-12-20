@@ -71,7 +71,9 @@ vérifier que le regroupement en classes (ADR-0010) ne change aucun résultat.
 Holdout (61 503 demandes), seuil 0,085, version 5 du registre (mêmes prédictions que la
 version 4) ; tableau complet dans `metriques_cohortes.json` (run `modele_final`) et lecture dans
 la partie 8 du notebook 03. Le refus des demandes sans défaut est calculé à partir de ce
-tableau : (taux de refus − rappel × taux de défaut) / (1 − taux de défaut).
+tableau : (taux de refus − rappel × taux de défaut) / (1 − taux de défaut). La relance du
+20 décembre 2026 (version 6) a produit un fichier `metriques_cohortes.json` identique octet
+pour octet : les mesures ci-dessous valent pour les versions 5 et 6.
 
 | Cohorte | Demandes | Défaut réel | Refus | Refus des demandes sans défaut | Défaut des acceptés | Rappel | ROC-AUC |
 |---|---|---|---|---|---|---|---|

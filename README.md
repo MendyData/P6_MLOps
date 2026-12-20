@@ -119,8 +119,9 @@ Remove-Item Env:P6_QUICK_RUN
 ```
 
 Les copies publiées dans `reports/controle/` proviennent de l'exécution de contrôle du
-10 décembre 2026 (commit a2f262e) : leur texte précède les révisions ultérieures des notebooks,
-et la prochaine exécution de contrôle les régénère.
+20 décembre 2026 (commit faa59c4) : leur texte Markdown précède la mise à jour des chiffres
+datés des notebooks qui a suivi l'exécution complète, et la prochaine exécution de contrôle les
+régénère.
 
 Le code (`src/`, `tests/`, `scripts/`, `pyproject.toml`, `uv.lock`) et les cellules de code du
 notebook `notebooks/03_modelisation.ipynb` doivent être **commités avant l'exécution
@@ -177,16 +178,16 @@ uv run python scripts/notebook_privacy.py --redact (Get-ChildItem notebooks\*.ip
 
 ## Résultats
 
-Exécution complète du 10 décembre 2026 (3 h 43 pour le notebook 03 sur le poste de
-développement, 43 runs MLflow sous `execution_2026-12-10_1142`). Elle reproduit au millionième
-celle du 7 décembre (seuil, coût et AUC du holdout) : le regroupement du code en classes ne
-change aucun résultat.
+Exécution complète du 20 décembre 2026 (3 h 45 pour le notebook 03 sur le poste de
+développement, 43 runs MLflow sous `execution_2026-12-20_1615`). Elle reproduit au millionième
+celles des 7 et 10 décembre (seuil, coût et AUC du holdout) : le regroupement du code en classes
+et les correctifs qui ont suivi ne changent aucun résultat.
 
 **Modèle retenu** : LightGBM sur les 185 variables, sans correction du déséquilibre (probabilités
 calibrées, déséquilibre traité par le seuil), 15 feuilles par arbre, 2 409 arbres, seuil de
-décision 0,085. Version 5 de `home-credit-scoring`, alias `champion` (la version 4, aux
-prédictions identiques mais avec son propre exemple d'entrée et sa signature, reste enregistrée
-pour un retour arrière).
+décision 0,085. Version 6 de `home-credit-scoring`, alias `champion` (les versions 5 et 4, aux
+prédictions identiques, restent enregistrées pour un retour arrière ; la version 4 a son propre
+exemple d'entrée et sa signature).
 
 | | OOF (train, 5 plis) | Holdout (61 503 demandes) |
 |---|---|---|
@@ -208,7 +209,7 @@ pour un retour arrière).
   théorique 1/11.
 - **Contrôles** : AUC d'apprentissage 0,834 contre 0,791 sur le holdout, aucune AUC au-dessus de
   0,82 ; valeurs du holdout stables d'une exécution à l'autre (AUC de 0,7912 à 0,7918, coût de
-  0,4786 à 0,4815), identiques au millionième entre les exécutions des 7 et 10 décembre.
+  0,4786 à 0,4815), identiques au millionième entre les exécutions des 7, 10 et 20 décembre.
 - **Limites** : le holdout a déjà été lu par des exécutions antérieures (mesure confirmatoire) ;
   le coût OOF du modèle retenu est optimiste (sélection sur les mêmes plis) ; le seuil dépend du
   rapport de coût supposé (seuil optimal de 0,17 pour un rapport de 5, de 0,05 pour 20) ; le
