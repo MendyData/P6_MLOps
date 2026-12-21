@@ -1,6 +1,8 @@
 # Scoring du risque de défaut de remboursement avec MLflow
 
-Projet 6 du parcours AI Engineer d'OpenClassrooms : « Initiez-vous au MLOps (partie 1/2) ».
+Modèle de scoring de crédit entraîné sur le jeu Home Credit Default Risk (Kaggle), suivi,
+enregistré et servi en local avec MLflow ; sur le holdout, il réduit le coût métier de 40,7 %
+par rapport à l'acceptation de toutes les demandes.
 La société fictive « Prêt à dépenser » veut un outil qui estime la probabilité qu'un client
 rencontre des difficultés de remboursement, puis classe sa demande de crédit.
 

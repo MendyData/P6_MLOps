@@ -5,7 +5,7 @@
 
 ## Contexte
 
-Le projet livre des notebooks d'entraînement (livrable 2), des tests des fonctions critiques et un
+Le projet livre des notebooks d'entraînement, des tests des fonctions critiques et un
 modèle servi qui embarque son code de prédiction. Le code doit être testable, la configuration
 séparée du code, et le dépôt ne doit contenir que ce qui sert à faire tourner le projet.
 
