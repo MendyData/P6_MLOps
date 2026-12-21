@@ -99,7 +99,14 @@ testpaths = ["tests"]
 # scripts/ : outils hors du paquet src (contrôle de confidentialité des notebooks)
 pythonpath = ["scripts"]
 markers = ["integration: démarre un serveur ou une base (plus lent)"]
-filterwarnings = ["ignore::DeprecationWarning"]
+# Seuls les avertissements d'obsolescence émis dans MLflow, qu'il ne revient pas au projet de
+# corriger, sont ignorés ; ceux qui viennent du code du projet (src) restent visibles
+filterwarnings = [
+    # SQLAlchemy : stratégie de chargement « noload » utilisée par le magasin de suivi de MLflow
+    "ignore::DeprecationWarning:mlflow.store.tracking.sqlalchemy_store",
+    # pandas (Pandas4Warning) : colonnes comparées à un range quand MLflow enregistre l'exemple d'entrée
+    "ignore::DeprecationWarning:mlflow.models.utils",
+]
 
 [tool.coverage.run]
 source = ["src", "scripts"]
