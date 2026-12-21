@@ -176,13 +176,13 @@ class TableFeatures:
         - BUREAU_COUNT, BUREAU_ACTIVE_SHARE (part de crédits actifs)
         - BUREAU_HAS_<TYPE> : détient au moins un crédit du type (BUREAU_CREDIT_TYPES)
         Crédits actifs (ACTIVE_) et clôturés (CLOSED_) : voir bureau_status_aggregates
-        (sans retard ni dette pour les clôturés, nuls par construction).
+        (sans les colonnes de retard et de dette pour les clôturés, retirées : voir plus bas).
         Historique mensuel (bureau_balance, relié par SK_ID_BUREAU) :
         - BB_MONTHS_COUNT     : nombre de mois observés, tous crédits confondus
         - BB_LATE_SHARE       : mois en retard (statut 1 à 5) / mois observés
         - BB_WORST_STATUS     : pire statut de retard observé (0 à 5)
 
-        Les crédits mis à jour après la demande (DAYS_CREDIT_UPDATE > 0, 17 crédits actifs) sont
+        Les crédits mis à jour après la demande (DAYS_CREDIT_UPDATE > 0, 17 crédits) sont
         exclus : leur statut et leur dette peuvent refléter une situation postérieure à la
         décision, donc indisponible au moment de celle-ci. Les crédits sans date de mise à jour
         sont exclus aussi, par prudence (leur postériorité ne peut pas être écartée), et leur
@@ -226,8 +226,9 @@ class TableFeatures:
         for status, prefix in [("Active", "ACTIVE_"), ("Closed", "CLOSED_")]:
             subset = bureau[bureau["CREDIT_ACTIVE"] == status]
             agg = agg.join(TableFeatures.bureau_status_aggregates(subset, prefix), how="left")
-        # Retard, montant en retard et dette restante d'un crédit clôturé sont nuls par
-        # construction (01, 8.1) : ces colonnes n'apportent rien et sont retirées.
+        # Crédits clôturés (02, fiche des crédits clôturés) : retard et montant en retard quasi
+        # nuls, colonnes retirées ; dette restante positive sur 0,6 % des crédits clôturés,
+        # colonnes de dette retirées sans mesure de leur apport.
         agg = agg.drop(
             columns=["CLOSED_DAY_OVERDUE_MAX", "CLOSED_OVERDUE_SUM", "CLOSED_DEBT_SUM", "CLOSED_DEBT_RATIO"]
         )

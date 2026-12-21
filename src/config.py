@@ -127,7 +127,8 @@ QUICK_RUN_TRAIN_FRACTION = 0.2  # part du développement utilisée par l'exécut
 COST_FN = PROJECT_ENVIRONMENT.read_cost("COST_FN", 10.0)  # client en difficulté accepté (perte en capital)
 COST_FP = PROJECT_ENVIRONMENT.read_cost("COST_FP", 1.0)  # bon client refusé (marge perdue)
 
-# ROC-AUC du premier du challenge Kaggle : au-delà, suspecter une fuite ou un surapprentissage
+# Seuil d'alerte de la ROC-AUC, placé au-dessus des meilleurs scores publiés sur ce jeu de
+# données : au-delà, suspecter une fuite ou un surapprentissage
 AUC_SUSPICION_THRESHOLD = 0.82
 # Tolérance de l'écart entre coût moyen OOF et coût moyen du jeu d'évaluation, en nombre
 # d'erreurs-types de cet écart : 3 x écart-type du coût par demande x racine(1/n_train +
