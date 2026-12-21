@@ -3,6 +3,7 @@
 Exécution depuis la racine du projet : uv run pytest tests/test_features.py
 """
 
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -90,6 +91,27 @@ def test_bureau_exclut_les_mises_a_jour_posterieures_a_la_demande() -> None:
     assert agg.loc[1, "ACTIVE_DEBT_RATIO"] == pytest.approx(0.4)
     assert agg.loc[1, "BB_WORST_STATUS"] == 2  # le statut 5 du crédit exclu n'est pas repris
     assert agg.loc[2, "ACTIVE_COUNT"] == 0 and agg.loc[2, "CLOSED_COUNT"] == 1
+
+
+def test_bureau_exclut_les_credits_sans_date_de_mise_a_jour_et_le_signale() -> None:
+    """Crédit sans date de mise à jour : exclu par prudence, avec un avertissement qui les compte ;
+    sans date manquante, le crédit postérieur à la demande est exclu sans avertissement."""
+    rows = [
+        (1, 100, -10, "Active", "Consumer credit", "currency 1", -400, 1000.0, 400.0, 0.0, 0, 0),
+        (1, 101, 5, "Active", "Car loan", "currency 1", -100, 9000.0, 9000.0, 0.0, 0, 0),
+        (1, 102, np.nan, "Active", "Mortgage", "currency 1", -50, 5000.0, 5000.0, 0.0, 0, 0),
+        (2, 200, -30, "Closed", "Credit card", "currency 1", -900, 500.0, 0.0, 0.0, 0, 1),
+    ]
+    balance = pd.DataFrame({"SK_ID_BUREAU": [100, 102], "MONTHS_BALANCE": [-1, -1], "STATUS": ["0", "5"]})
+    with pytest.warns(UserWarning, match=r"1 crédit\(s\) sans date de mise à jour"):
+        agg = TableFeatures.bureau(_bureau(rows), balance)
+    assert agg.loc[1, "BUREAU_COUNT"] == 1  # 101 (postérieur) et 102 (sans date) exclus
+    assert agg.loc[1, "BUREAU_HAS_MORTGAGE"] == 0
+    assert agg.loc[1, "BB_WORST_STATUS"] == 0  # le statut 5 du crédit sans date n'est pas repris
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        agg = TableFeatures.bureau(_bureau([row for row in rows if row[1] != 102]), balance)
+    assert agg.loc[1, "BUREAU_COUNT"] == 1
 
 
 def test_application_nettoie_les_codes_speciaux_et_calcule_les_ratios(raw_dir: Path) -> None:

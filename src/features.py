@@ -19,6 +19,7 @@ Usage :
     train, test = FeatureBuilder(RAW_DATA_DIR).build()
 """
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -183,9 +184,21 @@ class TableFeatures:
 
         Les crédits mis à jour après la demande (DAYS_CREDIT_UPDATE > 0, 17 crédits actifs) sont
         exclus : leur statut et leur dette peuvent refléter une situation postérieure à la
-        décision, donc indisponible au moment de celle-ci.
+        décision, donc indisponible au moment de celle-ci. Les crédits sans date de mise à jour
+        sont exclus aussi, par prudence (leur postériorité ne peut pas être écartée), et leur
+        nombre est signalé par un avertissement quand il n'est pas nul.
         """
-        bureau = bureau[bureau["DAYS_CREDIT_UPDATE"] <= 0]
+        update = bureau["DAYS_CREDIT_UPDATE"]
+        missing_update = int(update.isna().sum())
+        if missing_update:
+            warnings.warn(
+                f"bureau : {missing_update} crédit(s) sans date de mise à jour (DAYS_CREDIT_UPDATE) "
+                "exclu(s) par prudence, leur mise à jour pouvant être postérieure à la demande",
+                UserWarning,
+                stacklevel=2,
+            )
+        # La comparaison est fausse pour une date manquante : ces crédits sont bien exclus
+        bureau = bureau[update <= 0]
         agg = (
             bureau.assign(is_active=bureau["CREDIT_ACTIVE"].eq("Active"))
             .groupby("SK_ID_CURR")
