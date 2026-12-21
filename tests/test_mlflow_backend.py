@@ -5,6 +5,7 @@ n'est jamais touchée par les tests.
 Exécution depuis la racine du projet : uv run pytest tests/test_mlflow_backend.py
 """
 
+import socket
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,16 @@ class TestServerLauncher:
         environment = ServerLauncher(BackendStoreUri(POSTGRES_URI)).environment(base)
         assert environment[BACKEND_URI_VARIABLE] == POSTGRES_URI
         assert BACKEND_URI_VARIABLE not in base
+
+    def test_port_occupe_puis_libere(self) -> None:
+        """Un serveur déjà à l'écoute sur l'adresse de suivi est vu ; le port libéré ne l'est plus."""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            tracking_uri = f"http://127.0.0.1:{busy.getsockname()[1]}"
+            launcher = ServerLauncher(BackendStoreUri(POSTGRES_URI), tracking_uri=tracking_uri)
+            assert launcher.port_in_use()
+        assert not launcher.port_in_use()
 
 
 class TestBackendCli:

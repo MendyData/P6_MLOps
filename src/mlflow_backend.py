@@ -13,7 +13,6 @@ environnement : jamais en argument de ligne de commande, jamais affichée en cla
 import argparse
 import os
 import re
-import socket
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -35,6 +34,7 @@ from src.config import (
     MLFLOW_ARTIFACTS_DIR,
     PROJ_ROOT,
 )
+from src.modeling.serving import ScoringServer
 
 MASK = "***"
 UNREADABLE_URI = "<URI illisible : format attendu postgresql://utilisateur:***@hôte:port/base>"
@@ -226,9 +226,11 @@ class ServerLauncher:
         return {**base, BACKEND_URI_VARIABLE: self.uri.value}
 
     def port_in_use(self) -> bool:
-        """Vrai si un processus écoute déjà sur l'adresse du serveur."""
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            return probe.connect_ex((self.host, self.port)) == 0
+        """Vrai si un processus écoute déjà sur l'adresse du serveur.
+
+        Même sonde, avec délai de connexion, que le serveur de scoring.
+        """
+        return ScoringServer.accepts_connections(self.host, self.port)
 
     def run(self) -> int:
         """Démarre le serveur au premier plan ; Ctrl+C l'arrête proprement."""

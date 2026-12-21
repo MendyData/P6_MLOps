@@ -105,16 +105,26 @@ class ScoringServer:
             # OSError couvre URLError, la connexion refusée et le délai de lecture dépassé
             return False
 
-    def port_in_use(self) -> bool:
-        """Vrai si un processus accepte déjà les connexions sur l'hôte et le port du serveur.
+    @staticmethod
+    def accepts_connections(host: str, port: int) -> bool:
+        """Vrai si un processus accepte déjà les connexions sur cet hôte et ce port.
 
-        Hôte IPv4 précis attendu (127.0.0.1 par défaut, ou localhost) : une adresse joker comme
-        0.0.0.0 ne se teste pas ainsi. Un port réservé sans écoute n'est pas vu ici ; le serveur
-        échoue alors au démarrage et l'erreur renvoie au journal.
+        Hôte IPv4 précis attendu (127.0.0.1 ou localhost) : une adresse joker comme 0.0.0.0 ne
+        se teste pas ainsi. Un port réservé sans écoute n'est pas vu ici. Le délai de connexion
+        borne l'attente si l'hôte ne répond pas. Seule sonde de port du projet : le lanceur du
+        serveur MLflow (src.mlflow_backend.ServerLauncher) l'utilise aussi.
         """
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.settimeout(PING_TIMEOUT_SECONDS)
-            return probe.connect_ex((self.host, self.port)) == 0
+            return probe.connect_ex((host, port)) == 0
+
+    def port_in_use(self) -> bool:
+        """Vrai si un processus accepte déjà les connexions sur l'hôte et le port du serveur.
+
+        Un port réservé sans écoute n'est pas vu ici ; le serveur échoue alors au démarrage et
+        l'erreur renvoie au journal.
+        """
+        return self.accepts_connections(self.host, self.port)
 
     def start(
         self, base_env: Mapping[str, str] | None = None, timeout: float = STARTUP_TIMEOUT_SECONDS
