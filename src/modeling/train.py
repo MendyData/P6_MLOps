@@ -156,9 +156,13 @@ class BusinessCost:
             )
 
     def compute(self, y_true: Vector, y_pred: Vector) -> dict[str, float | int]:
-        """Coût métier à partir de la matrice de confusion.
+        """Coût métier et matrice de confusion.
 
-        Coût total = cost_fn x FN + cost_fp x FP ; coût moyen = coût total / nombre d'observations.
+        Coût total = cost_fn x FN + cost_fp x FP, obtenu comme somme des coûts par demande
+        (``per_application_costs``) ; coût moyen = coût total / nombre d'observations. Avec des
+        coûts entiers, comme ceux du projet, cette somme est exacte : identique au bit près au
+        produit par les effectifs que calcule ``curve``. Avec des coûts non entiers, que la
+        configuration accepte (COST_FN, COST_FP), elle peut en différer dans les derniers bits.
         FN : client en difficulté (TARGET = 1) prédit 0 ; FP : bon client (TARGET = 0) prédit 1.
         Une étiquette hors de {0, 1} ne serait comptée ni en FN ni en FP mais resterait au
         dénominateur : elle est refusée, comme des longueurs différentes.
@@ -167,7 +171,7 @@ class BusinessCost:
         decisions = self.validated_binary(y_pred, "décisions")
         self.require_same_length(etiquettes=labels, decisions=decisions)
         tn, fp, fn, tp = confusion_matrix(labels, decisions, labels=[0, 1]).ravel()
-        total = self.cost_fn * fn + self.cost_fp * fp
+        total = self.per_application_costs(labels, decisions).sum()
         return {
             "cost_total": float(total),
             "cost_mean": float(total / len(labels)),
@@ -180,8 +184,8 @@ class BusinessCost:
     def per_application_costs(self, y_true: Vector, y_pred: Vector) -> npt.NDArray[np.float64]:
         """Coût de chaque demande : cost_fn pour un FN, cost_fp pour un FP, 0 sinon.
 
-        Leur moyenne est le coût moyen de ``compute`` ; leur dispersion mesure le bruit de ce
-        coût moyen (voir ``cost_std``).
+        ``compute`` en fait la somme, et leur moyenne est son coût moyen ; leur dispersion mesure
+        le bruit de ce coût moyen (voir ``cost_std``).
         """
         labels = self.validated_binary(y_true, "étiquettes")
         decisions = self.validated_binary(y_pred, "décisions")
