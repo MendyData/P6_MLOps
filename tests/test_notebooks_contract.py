@@ -1,4 +1,4 @@
-"""Contrat méthodologique des notebooks 03 et 04 : le jeu d'évaluation final reste protégé.
+"""Contrat méthodologique des notebooks 01 à 04 : le jeu d'évaluation final reste protégé.
 
 Nature du contrôle : heuristique statique. Le code des cellules est analysé par l'arbre
 syntaxique Python (module ast), sans exécuter les notebooks et sans lire leurs sorties ; les
@@ -9,7 +9,20 @@ protocole : un alias de variable, un appel indirect ou une fonction importée pe
 
 Jeu d'évaluation : holdout en exécution complète, jeu de substitution en mode de contrôle.
 Il est repéré par les noms ``holdout``, ``y_holdout``, ``X_holdout`` et par l'attribut
-``.evaluation`` (par exemple ``DATA.evaluation``).
+``.evaluation`` (par exemple ``DATA.evaluation``) ; dans les notebooks 01 et 02, aussi par
+``holdout_ids``, les identifiants que renvoie le découpage ``HoldoutSplitter().split(...)``.
+
+Règle du notebook 01 (exploration) :
+- R10 : le holdout n'est plus utilisé après le découpage : ni ses identifiants ni le jeu complet
+  dont il est tiré (noms lus par les arguments du découpage) n'apparaissent dans les cellules
+  suivantes.
+
+Règle du notebook 02 (préparation) :
+- R11 : le holdout ne sert qu'au contrôle du tirage (cellule du découpage), à la construction
+  des variables par les mêmes règles (le découpage porte sur le jeu produit par
+  ``FeatureBuilder.build``) et à l'export (cellule qui écrit les fichiers, ``to_parquet``). Le
+  jeu complet construit, qui contient le holdout, reste lu par les contrôles de jointure, de
+  couverture et de transformation : ces contrôles n'y mesurent rien sur la cible.
 
 Règles du notebook 03 (modélisation) :
 - R1 : le jeu d'évaluation n'apparaît qu'après la fixation de ``BEST_PARAMS`` et du seuil ;
@@ -52,6 +65,8 @@ from src.config import PROJ_ROOT
 from src.modeling.registry import COST_SD_TAG, COUNT_TAGS, REQUIRED_TAGS
 from src.tracking import CODE_MODIFIED_TAG, NOTEBOOK_COMMITTED_TAG
 
+NOTEBOOK_01 = PROJ_ROOT / "notebooks" / "01_exploration_donnees.ipynb"
+NOTEBOOK_02 = PROJ_ROOT / "notebooks" / "02_preparation_donnees.ipynb"
 NOTEBOOK_03 = PROJ_ROOT / "notebooks" / "03_modelisation.ipynb"
 NOTEBOOK_04 = PROJ_ROOT / "notebooks" / "04_registry_serving.ipynb"
 
@@ -80,6 +95,14 @@ REGISTRATIONS = frozenset({"register_run_model", "register_model"})
 CHAMPION_VALUE = "champion"
 # Tags lus par la garde de promotion (R9), repris des constantes du registre et de la provenance
 GUARD_INPUT_TAGS = (*REQUIRED_TAGS, CODE_MODIFIED_TAG, NOTEBOOK_COMMITTED_TAG, COST_SD_TAG, *COUNT_TAGS)
+# Découpage développement / holdout des notebooks 01 et 02 (R10, R11) : classe, méthode et nom
+# des identifiants du holdout qu'il renvoie
+SPLITTER_CLASS = "HoldoutSplitter"
+SPLIT_METHOD = "split"
+HOLDOUT_IDS = "holdout_ids"
+# Construction des variables (FeatureBuilder.build) et export des jeux du notebook 02 (R11)
+BUILD_METHOD = "build"
+EXPORT_METHOD = "to_parquet"
 
 Cells = list[ast.Module]
 Rule = Callable[[Cells], list[str]]
@@ -198,6 +221,31 @@ class CodeQuery:
             child.value
             for child in ast.walk(node)
             if isinstance(child, ast.Constant) and isinstance(child.value, str)
+        }
+
+    @classmethod
+    def uses_holdout(cls, node: ast.AST) -> bool:
+        """Le nœud désigne le holdout : jeu d'évaluation ou identifiants issus du découpage."""
+        return cls.uses_evaluation(node) or any(
+            isinstance(child, ast.Name) and child.id == HOLDOUT_IDS for child in ast.walk(node)
+        )
+
+    @staticmethod
+    def is_holdout_split(call: ast.Call) -> bool:
+        """Appel ``HoldoutSplitter(...).split(...)`` ou ``HoldoutSplitter.split(...)``."""
+        function = call.func
+        if not (isinstance(function, ast.Attribute) and function.attr == SPLIT_METHOD):
+            return False
+        owner = function.value.func if isinstance(function.value, ast.Call) else function.value
+        return isinstance(owner, ast.Name) and owner.id == SPLITTER_CLASS
+
+    @classmethod
+    def argument_names(cls, call: ast.Call) -> set[str]:
+        """Noms lus par les arguments d'un appel (``f(df["A"], y=s)`` -> df, s)."""
+        return {
+            name
+            for argument in [*call.args, *(k.value for k in call.keywords)]
+            for name in cls.target_names(argument)
         }
 
 
@@ -409,7 +457,92 @@ class ProtocolRules:
             if tag not in written
         ]
 
+    @staticmethod
+    def holdout_splits(cells: Cells) -> list[tuple[int, ast.Call]]:
+        """Découpages développement / holdout (``HoldoutSplitter().split``), avec leur cellule."""
+        return [
+            (position, call)
+            for position, cell in enumerate(cells)
+            for _, call in CodeQuery.calls(cell)
+            if CodeQuery.is_holdout_split(call)
+        ]
 
+    @classmethod
+    def holdout_dropped_after_split(cls, cells: Cells) -> list[str]:
+        """R10 : dans le notebook 01, le holdout n'est plus utilisé après le découpage.
+
+        Limite de l'analyse statique : une copie du jeu complet faite dans la cellule du
+        découpage (``copie = app_train_full``) n'est pas suivie.
+        """
+        splits = cls.holdout_splits(cells)
+        if len(splits) != 1:
+            return [f"{len(splits)} découpages développement / holdout au lieu d'un seul"]
+        split_cell, call = splits[0]
+        source = CodeQuery.argument_names(call)
+        violations = []
+        for position in range(split_cell + 1, len(cells)):
+            names = sorted(CodeQuery.target_names(cells[position]) & source)
+            if CodeQuery.uses_holdout(cells[position]):
+                violations.append(
+                    f"cellule {position} : holdout utilisé après le découpage (cellule {split_cell})"
+                )
+            if names:
+                violations.append(
+                    f"cellule {position} : jeu complet {names} utilisé après le découpage "
+                    f"(cellule {split_cell})"
+                )
+        return violations
+
+    @classmethod
+    def holdout_only_for_split_and_export(cls, cells: Cells) -> list[str]:
+        """R11 : dans le notebook 02, le holdout ne sert qu'au tirage, à la construction et à l'export.
+
+        Construction : le découpage porte sur un jeu affecté par ``FeatureBuilder(...).build()``,
+        de sorte que le holdout reçoit ses variables des mêmes règles que la partie développement.
+        Limite de l'analyse statique : ce que fait la cellule du découpage ou celle de l'export
+        avec le holdout n'est pas examiné.
+        """
+        splits = cls.holdout_splits(cells)
+        if len(splits) != 1:
+            return [f"{len(splits)} découpages développement / holdout au lieu d'un seul"]
+        split_cell, call = splits[0]
+        built = {
+            name
+            for cell in cells
+            for node in ast.walk(cell)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and CodeQuery.call_name(node.value) == BUILD_METHOD
+            for target in node.targets
+            for name in CodeQuery.target_names(target)
+        }
+        violations = []
+        if not CodeQuery.argument_names(call) & built:
+            violations.append(
+                f"cellule {split_cell} : le découpage ne porte pas sur le jeu construit par "
+                "FeatureBuilder.build"
+            )
+        exports = {
+            position
+            for position, cell in enumerate(cells)
+            if any(name == EXPORT_METHOD for name, _ in CodeQuery.calls(cell))
+        }
+        if not exports:
+            violations.append("aucune cellule n'exporte les jeux préparés (to_parquet)")
+        violations.extend(
+            f"cellule {position} : holdout utilisé hors du contrôle du tirage et de l'export"
+            for position, cell in enumerate(cells)
+            if position != split_cell and position not in exports and CodeQuery.uses_holdout(cell)
+        )
+        return violations
+
+
+RULES_01: dict[str, Rule] = {
+    "R10 holdout écarté après le découpage": ProtocolRules.holdout_dropped_after_split,
+}
+RULES_02: dict[str, Rule] = {
+    "R11 holdout limité au tirage et à l'export": ProtocolRules.holdout_only_for_split_and_export,
+}
 RULES_03: dict[str, Rule] = {
     "R1 évaluation après fixation": ProtocolRules.evaluation_after_freeze,
     "R2 seuil OOF unique": ProtocolRules.threshold_from_oof,
@@ -443,6 +576,20 @@ CHECK = "RunProvenance.require_same_notebook(final_run['tags.notebook_sha'], NOT
 REGISTER = "version, created = manager.register_run_model(RUN_ID, MODEL_URI, tags=tags)"
 
 # Notebooks synthétiques conformes, base des variantes fautives
+VALID_01 = (
+    "app_train_full = pd.read_csv(path)\n"
+    "dev_ids, holdout_ids = HoldoutSplitter().split(app_train_full['SK_ID_CURR'], app_train_full['TARGET'])\n"
+    "app_train = app_train_full[app_train_full['SK_ID_CURR'].isin(dev_ids)]\ndel app_train_full",
+    "rate = app_train['TARGET'].mean()",
+)
+VALID_02 = (
+    "train_full, test = FeatureBuilder(RAW_DATA_DIR).build()",
+    "train_ids, holdout_ids = HoldoutSplitter().split(train_full.index.to_series(), train_full['TARGET'])\n"
+    "train, holdout = train_full.loc[train_ids], train_full.loc[holdout_ids]\n"
+    "rates = [train['TARGET'].mean(), holdout['TARGET'].mean()]",
+    "auc = TableFeatures.univariate_auc(train['A'], train['TARGET'])",
+    "for name, df in {'train': train, 'holdout': holdout, 'test': test}.items():\n    df.to_parquet(name)",
+)
 VALID_03 = (
     "DATA = loader.load()\nBEST_PARAMS = {'num_leaves': 31}",
     "THRESHOLD, cost = BusinessCost().best_threshold(y, best_cv.oof)",
@@ -464,8 +611,20 @@ VALID_04 = (
 
 def test_notebooks_du_contrat_presents() -> None:
     """Les notebooks contrôlés existent : un renommage fait échouer le contrôle au lieu de l'ignorer."""
-    absent = [path.name for path in (NOTEBOOK_03, NOTEBOOK_04) if not path.exists()]
+    absent = [path.name for path in (NOTEBOOK_01, NOTEBOOK_02, NOTEBOOK_03, NOTEBOOK_04) if not path.exists()]
     assert absent == [], f"notebooks du contrat introuvables : {absent}"
+
+
+@pytest.mark.parametrize("rule", RULES_01.values(), ids=RULES_01.keys())
+def test_notebook_01_respecte_le_contrat(rule: Rule) -> None:
+    """Le notebook 01 respecte chaque règle du protocole."""
+    assert rule(NotebookCode.read(NOTEBOOK_01)) == []
+
+
+@pytest.mark.parametrize("rule", RULES_02.values(), ids=RULES_02.keys())
+def test_notebook_02_respecte_le_contrat(rule: Rule) -> None:
+    """Le notebook 02 respecte chaque règle du protocole."""
+    assert rule(NotebookCode.read(NOTEBOOK_02)) == []
 
 
 @pytest.mark.parametrize("rule", RULES_03.values(), ids=RULES_03.keys())
@@ -549,6 +708,34 @@ def test_notebook_04_respecte_le_contrat(rule: Rule) -> None:
             ),
             [f"tag lu par la garde jamais écrit dans le notebook 04 : {COST_SD_TAG}"],
             id="R9_tag_de_la_garde_manquant",
+        ),
+        pytest.param(
+            ProtocolRules.holdout_dropped_after_split,
+            (*VALID_01, "print(len(holdout_ids))"),
+            ["cellule 2 : holdout utilisé après le découpage (cellule 0)"],
+            id="R10_holdout_relu_apres_le_decoupage",
+        ),
+        pytest.param(
+            ProtocolRules.holdout_dropped_after_split,
+            (VALID_01[0].removesuffix("\ndel app_train_full"), "rate = app_train_full['TARGET'].mean()"),
+            ["cellule 1 : jeu complet ['app_train_full'] utilisé après le découpage (cellule 0)"],
+            id="R10_jeu_complet_explore_apres_le_decoupage",
+        ),
+        pytest.param(
+            ProtocolRules.holdout_only_for_split_and_export,
+            (
+                *VALID_02[:3],
+                "auc = TableFeatures.univariate_auc(holdout['A'], holdout['TARGET'])",
+                VALID_02[3],
+            ),
+            ["cellule 3 : holdout utilisé hors du contrôle du tirage et de l'export"],
+            id="R11_mesure_sur_le_holdout",
+        ),
+        pytest.param(
+            ProtocolRules.holdout_only_for_split_and_export,
+            ("train_full = pd.read_csv(path)", *VALID_02[1:]),
+            ["cellule 1 : le découpage ne porte pas sur le jeu construit par FeatureBuilder.build"],
+            id="R11_holdout_hors_de_la_construction",
         ),
     ],
 )
