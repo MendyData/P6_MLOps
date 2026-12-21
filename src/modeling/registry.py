@@ -391,7 +391,10 @@ class ModelRegistryManager:
             raise ValueError(
                 f"nom de modèle invalide : {model_name!r} (lettres, chiffres, point, tiret, tiret bas)"
             )
-        # register_model passe par le registre global : refuser un client qui en vise un autre
+        # mlflow.register_model écrit dans le registre global : un client qui en viserait un autre
+        # lirait ailleurs que là où le gestionnaire enregistre. MLflow 3.18 n'expose pas l'URI du
+        # registre d'un client, d'où la lecture de l'attribut privé ; s'il est renommé, l'accès
+        # lève AttributeError et les tests qui créent un gestionnaire échouent.
         if client._registry_uri != mlflow.get_registry_uri():
             raise ValueError(
                 f"Le client vise le registre {client._registry_uri}, MLflow vise "
