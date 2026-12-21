@@ -209,6 +209,30 @@ def test_separation_du_holdout_reproductible_disjointe_et_stratifiee() -> None:
     assert rate[holdout].mean() == rate[dev].mean() == 0.08
 
 
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        pytest.param(lambda part: part, True, id="identique"),
+        pytest.param(
+            lambda part: part.mask(part.index == part.index[0], 1 - part), False, id="cible_modifiee"
+        ),
+        pytest.param(lambda part: part.iloc[::-1], False, id="ordre_inverse"),
+        pytest.param(lambda part: part.iloc[1:], False, id="une_demande_en_moins"),
+    ],
+)
+def test_partie_developpement_reconnue_seulement_a_l_identique(
+    change: Callable[[pd.Series], pd.Series], expected: bool
+) -> None:
+    """Découpage rejoué sur le fichier brut, dans son ordre : la partie développement n'est
+    reconnue qu'avec les mêmes demandes, dans le même ordre, et la même cible."""
+    ids = pd.Series(np.random.default_rng(0).permutation(np.arange(100_000, 101_000)))
+    target = pd.Series((np.arange(1_000) % 25 < 2).astype(int))
+    development_ids, _ = HoldoutSplitter().split(ids, target)
+    development = target.set_axis(ids).loc[development_ids]
+
+    assert HoldoutSplitter().is_development_part(ids, target, change(development)) is expected
+
+
 def _payments(rows: list[tuple]) -> pd.DataFrame:
     """Table installments_payments minimale : une ligne par paiement."""
     columns = [

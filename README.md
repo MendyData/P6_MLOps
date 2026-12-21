@@ -281,7 +281,9 @@ Le notebook 04 :
    garde : ROC-AUC non suspecte, serving validé, coût inférieur à la meilleure politique triviale,
    écart de coût out-of-fold / holdout sous trois erreurs-types de cet écart (environ 0,021),
    code et notebook 03 commités et, face au champion en place,
-   mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle)
+   mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle,
+   sauf nouvelle version des données de la même partie développement, vérifiée par le
+   notebook 04 : tag `motif_promotion`)
    et coût out-of-fold au plus 1 % au-dessus du sien (marge d'équivalence pratique
    `COST_EQUIVALENCE_MARGIN`, fixée à l'avance). Le champion remplacé est noté
    pour un éventuel retour arrière ; l'alias `candidate` est retiré. En cas de refus, le motif

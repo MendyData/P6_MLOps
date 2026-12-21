@@ -31,7 +31,8 @@ fait sous Windows.
   bruit d'échantillonnage : elle ne détecte qu'un écart supérieur à environ 4 % du coût, et un
   optimisme plus faible du coût OOF (sélection sur les mêmes plis) passe inaperçu. Code et
   notebook 03 commités,
-  et face au champion en place : mêmes données et mêmes coûts, coût OOF au plus 1 % au-dessus de
+  et face au champion en place : mêmes données (ou même partie développement, vérifiée par le
+  notebook 04 : tag `motif_promotion`) et mêmes coûts, coût OOF au plus 1 % au-dessus de
   celui du champion (`COST_EQUIVALENCE_MARGIN`, marge d'équivalence pratique fixée à l'avance,
   la même que pour le choix de l'algorithme, ADR-0003). La marge ne dépend pas du candidat :
   une version instable n'obtient pas une tolérance plus large ; la référence étant le champion

@@ -9,7 +9,8 @@ Cycle de vie d'une version (MLflow 3.x : alias, les stages sont dépréciés dep
    l'autorise ; l'alias ``candidate`` est alors retiré et le tag ``previous_champion``
    conserve le numéro du champion remplacé, pour un retour arrière. En cas de refus, la
    version reçoit ``validation = refusee`` et son motif (tag ``motif_refus``) ; le champion
-   en place reste servi.
+   en place reste servi. Une promotion sur de nouvelles données de la même partie
+   développement que le champion porte sa raison (tag ``motif_promotion``).
 
 Seule une version au statut ``READY`` peut devenir candidate ou champion.
 
@@ -19,7 +20,7 @@ journalisés (``models:/m-...``) : le client doit donc viser le même registre q
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import mlflow
 from mlflow import MlflowClient
@@ -44,6 +45,8 @@ VALIDATION_REFUSED = "refusee"
 REFUSAL_REASON_TAG = "motif_refus"
 # Numéro de la version champion remplacée par une promotion : cible d'un retour arrière
 PREVIOUS_CHAMPION_TAG = "previous_champion"
+# Raison d'une promotion face à un champion entraîné sur une autre version des mêmes données
+PROMOTION_REASON_TAG = "motif_promotion"
 # Tags numériques posés à l'enregistrement de la version, lus par la garde de promotion
 METRIC_TAGS = ("holdout_roc_auc", "holdout_cost_mean", "oof_cost_mean", "baseline_cost_mean")
 # Coûts métier FN et FP du run : deux coûts OOF ne se comparent qu'à coûts identiques
@@ -477,7 +480,9 @@ class ModelRegistryManager:
         for key, value in parameters.items():
             self.client.set_model_version_tag(self.model_name, version, key, value)
 
-    def promote(self, version: str, guard: PromotionGuard = PromotionGuard()) -> VersionMetrics | None:
+    def promote(
+        self, version: str, guard: PromotionGuard = PromotionGuard(), same_development_data: bool = False
+    ) -> VersionMetrics | None:
         """Fait de la version candidate le champion validé, si la garde l'autorise.
 
         Renvoie les mesures du champion précédent (None s'il n'y en avait pas ; la version
@@ -498,6 +503,14 @@ class ModelRegistryManager:
         le serving qui charge ``models:/<nom>@champion`` sert l'ancienne version dès son
         prochain chargement. Le tag ``validation`` de la version retirée reste en place :
         consigner la raison du retour arrière dans un tag ou la description de cette version.
+
+        ``same_development_data`` atteste que les données d'entraînement de la version sont la
+        même partie développement que celles du champion (mêmes demandes, même ordre, même
+        cible, donc mêmes plis), seule l'empreinte du fichier ayant changé : vérification faite
+        par le notebook 04 avant l'appel. La garde, inchangée, juge alors la version face au
+        champion copié avec la version des données de la candidate ; tous ses autres contrôles,
+        comparaison des coûts OOF comprise, s'appliquent. Une promotion ainsi obtenue reçoit le
+        tag ``motif_promotion``, posé avant l'alias.
         """
         aliases = self.client.get_registered_model(self.model_name).aliases
         # Les alias renvoient le numéro de version en entier : comparaison sous forme de texte
@@ -510,11 +523,15 @@ class ModelRegistryManager:
         self._ensure_ready(model_version, "impossible de la promouvoir")
         candidate = VersionMetrics.from_model_version(model_version)
         previous = self.champion_metrics()
-        refusals = guard.refusals(candidate, previous)
+        # Même partie développement attestée : seul l'écart de version des données est neutralisé
+        compared = previous
+        if same_development_data and previous is not None and previous.data_version != candidate.data_version:
+            compared = replace(previous, data_version=candidate.data_version)
+        refusals = guard.refusals(candidate, compared)
         # Le champion en place garde le verdict et les paramètres de sa promotion
         already_champion = previous is not None and previous.version == candidate.version
         if not already_champion:
-            self._record_guard_parameters(str(version), guard.parameters(candidate, previous))
+            self._record_guard_parameters(str(version), guard.parameters(candidate, compared))
         if refusals:
             reason = " ; ".join(refusals)
             if not already_champion:
@@ -528,6 +545,15 @@ class ModelRegistryManager:
             self.client.set_model_version_tag(
                 self.model_name, str(version), PREVIOUS_CHAMPION_TAG, previous.version
             )
+            if compared is not previous:  # écart de version des données neutralisé
+                promotion_reason = (
+                    f"données {candidate.data_version} de la même partie développement que le champion "
+                    f"(version {previous.version}, données {previous.data_version}), vérifiée par le "
+                    "notebook 04 : garde appliquée sans l'écart de version des données"
+                )
+                self.client.set_model_version_tag(
+                    self.model_name, str(version), PROMOTION_REASON_TAG, promotion_reason
+                )
         self.client.set_registered_model_alias(self.model_name, CHAMPION_ALIAS, str(version))
         self.client.delete_registered_model_alias(self.model_name, CANDIDATE_ALIAS)
         return previous

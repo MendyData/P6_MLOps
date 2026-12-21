@@ -19,6 +19,7 @@ from src.modeling.registry import (
     CHAMPION_ALIAS,
     GUARD_PARAMETER_TAGS,
     PREVIOUS_CHAMPION_TAG,
+    PROMOTION_REASON_TAG,
     REFUSAL_REASON_TAG,
     VALIDATION_TAG,
     GuardRefusedError,
@@ -454,6 +455,7 @@ def test_meilleure_version_remplace_le_champion(champion_v1) -> None:
     assert str(aliases[CHAMPION_ALIAS]) == second and CANDIDATE_ALIAS not in aliases
     tags = client.get_model_version(MODEL_NAME, second).tags
     assert tags[PREVIOUS_CHAMPION_TAG] == first and tags[VALIDATION_TAG] == "valide"
+    assert PROMOTION_REASON_TAG not in tags  # mêmes données : aucune raison à consigner
 
 
 def test_version_moins_bonne_refusee_et_champion_conserve(champion_v1) -> None:
@@ -472,6 +474,37 @@ def test_version_moins_bonne_refusee_et_champion_conserve(champion_v1) -> None:
     assert f"champion (version {first})" in tags[REFUSAL_REASON_TAG]
     assert set(GUARD_PARAMETER_TAGS) <= set(tags) and tags["garde_champion_compare"] == first
     assert client.get_model_version(MODEL_NAME, first).tags[VALIDATION_TAG] == "valide"
+
+
+def test_meme_partie_developpement_seul_ecart_de_donnees_neutralise(champion_v1) -> None:
+    """Nouvelle version des données, même partie développement : la garde juge tout le reste.
+
+    Sans l'attestation, l'écart de version des données est un motif de refus ; avec elle, le
+    coût OOF est comparé à celui du champion et la raison de la promotion est consignée.
+    """
+    manager, client, first = champion_v1
+    run_id, model_uri = _log_new_run_model()
+    tags = {**VALID_TAGS, "data_version": "def", "oof_cost_mean": "0.50"}
+    second = _checked_candidate(manager, run_id, model_uri, tags)
+
+    with pytest.raises(GuardRefusedError, match="données différentes"):
+        manager.promote(second)
+    # Écart de données neutralisé : le coût OOF au-delà de la marge reste un motif de refus
+    with pytest.raises(GuardRefusedError, match="supérieur à celui du champion") as refused:
+        manager.promote(second, same_development_data=True)
+    assert "données différentes" not in str(refused.value)
+    assert PROMOTION_REASON_TAG not in client.get_model_version(MODEL_NAME, second).tags
+
+    client.set_model_version_tag(MODEL_NAME, second, "oof_cost_mean", "0.47")
+    previous = manager.promote(second, same_development_data=True)
+
+    assert previous is not None and previous.version == first and previous.data_version == "abc"
+    assert str(client.get_registered_model(MODEL_NAME).aliases[CHAMPION_ALIAS]) == second
+    tags = client.get_model_version(MODEL_NAME, second).tags
+    assert tags[VALIDATION_TAG] == "valide" and REFUSAL_REASON_TAG not in tags
+    assert tags["garde_champion_compare"] == first
+    assert float(tags["garde_limite_cout_oof"]) == pytest.approx(0.485 * (1 + COST_EQUIVALENCE_MARGIN))
+    assert f"champion (version {first}, données abc)" in tags[PROMOTION_REASON_TAG]
 
 
 def test_reexecution_sur_le_champion_en_place(champion_v1) -> None:

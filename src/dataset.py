@@ -142,6 +142,21 @@ class HoldoutSplitter:
         )
         return np.sort(dev_ids), np.sort(holdout_ids)
 
+    def is_development_part(self, ids: pd.Series, target: pd.Series, development_target: pd.Series) -> bool:
+        """Vrai si development_target est exactement la partie développement de ce découpage.
+
+        Mêmes demandes dans le même ordre (index égal aux identifiants de développement de
+        split) et même cible : les plis de validation croisée, qui ne dépendent que de la cible
+        et de son ordre, sont alors les mêmes. Le notebook 04 s'en sert avant de comparer une
+        version entraînée sur une nouvelle version des données au champion en place.
+        """
+        development_ids, _ = self.split(ids, target)
+        expected = pd.Series(np.asarray(target), index=np.asarray(ids)).loc[development_ids]
+        return bool(
+            development_target.index.equals(expected.index)
+            and np.array_equal(development_target.to_numpy(), expected.to_numpy())
+        )
+
 
 class FileFingerprint:
     """Empreinte SHA-256 courte d'un fichier de données, qui identifie sa version dans MLflow."""
