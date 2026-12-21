@@ -236,3 +236,27 @@ def test_construction_client_sans_aucun_historique(raw_dir: Path) -> None:
     assert (client[has_cols] == 0).all()
     shares = ["BUREAU_ACTIVE_SHARE", "PREV_APPROVED_SHARE", "INST_LATE_SHARE", "POS_LATE_SHARE"]
     assert client[[*shares, "CC_UTILISATION_MEAN"]].isna().all()
+
+
+def test_auc_univariee_garde_le_sens_du_risque_et_compte_les_ex_aequo_pour_moitie() -> None:
+    """1 si le risque croît avec la variable, 0 s'il décroît ; même valeur que la formule des
+    rangs de Mann-Whitney (ex aequo au rang moyen), sur une variable à nombreux ex aequo."""
+    y = pd.Series([0, 0, 1, 1])
+    assert TableFeatures.univariate_auc(pd.Series([1.0, 2.0, 3.0, 4.0]), y) == 1.0
+    assert TableFeatures.univariate_auc(pd.Series([4.0, 3.0, 2.0, 1.0]), y) == 0.0
+    rng = np.random.default_rng(0)
+    x = pd.Series(rng.integers(0, 5, 500).astype("float64"))
+    y = pd.Series((rng.random(500) < 0.3).astype("int64"))
+    ranks, n_bad = x.rank(), int(y.sum())
+    mann_whitney = (ranks[y == 1].sum() - n_bad * (n_bad + 1) / 2) / (n_bad * (len(y) - n_bad))
+    assert TableFeatures.univariate_auc(x, y) == pytest.approx(mann_whitney)
+
+
+def test_auc_univariee_ignore_les_manquants_et_vaut_nan_sans_classement_possible() -> None:
+    """Seules les lignes renseignées des deux côtés comptent ; NaN pour une variable constante
+    ou une seule classe, au lieu d'une erreur ou d'une valeur arbitraire."""
+    x = pd.Series([1.0, 2.0, np.nan, 0.0, 9.0])
+    y = pd.Series([0.0, 1.0, 0.0, np.nan, 1.0])
+    assert TableFeatures.univariate_auc(x, y) == 1.0  # lignes 0, 1 et 4
+    assert np.isnan(TableFeatures.univariate_auc(pd.Series([3.0, 3.0, np.nan]), pd.Series([0, 1, 1])))
+    assert np.isnan(TableFeatures.univariate_auc(pd.Series([1.0, 2.0, 3.0]), pd.Series([0, 0, 0])))

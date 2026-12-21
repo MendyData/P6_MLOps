@@ -6,9 +6,10 @@ Les décisions appliquées ici sont celles documentées dans le notebook 01 (fic
 décision) ; leur apport est mesuré dans le notebook 03.
 
 Principes :
-- aucune méthode n'utilise TARGET : les agrégats sont calculés à partir des seules
-  tables d'historique, ils peuvent donc être calculés avant la séparation train / holdout
-  sans fuite (aucun paramètre n'est appris sur les données) ;
+- aucune méthode de construction n'utilise TARGET : les agrégats sont calculés à partir des
+  seules tables d'historique, ils peuvent donc être calculés avant la séparation train /
+  holdout sans fuite (aucun paramètre n'est appris sur les données) ; seule la mesure de
+  contrôle TableFeatures.univariate_auc reçoit la cible ;
 - chaque agrégat a une définition explicite (docstring ou commentaire) ;
 - les jointures sont contrôlées (validate="one_to_one") ;
 - les types numériques d'origine (float64 / int64) sont conservés.
@@ -25,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 
 # Code utilisé par Home Credit pour une date « non applicable » (environ 1 000 ans)
 DAYS_SENTINEL = 365243
@@ -73,7 +75,8 @@ MAX_IDS_IN_MESSAGE = 10
 class TableFeatures:
     """Agrégats de chaque table brute : un DataFrame indexé par SK_ID_CURR par table.
 
-    Méthodes statiques sans état : aucune n'utilise TARGET ni n'apprend de paramètre.
+    Méthodes statiques sans état : aucun agrégat n'utilise TARGET ni n'apprend de paramètre ;
+    seule univariate_auc, mesure de contrôle et non variable du modèle, reçoit la cible.
     """
 
     @staticmethod
@@ -472,6 +475,26 @@ class TableFeatures:
                 CC_LIMIT_MAX=("AMT_CREDIT_LIMIT_ACTUAL", "max"),
             )
         )
+
+    # ---------------------------------------------------------------------------
+    # Contrôle : pouvoir discriminant d'une variable seule (notebooks 01 et 02)
+    # ---------------------------------------------------------------------------
+    @staticmethod
+    def univariate_auc(x: pd.Series, y: pd.Series) -> float:
+        """ROC-AUC d'une variable seule, prise comme score du défaut (y = 1).
+
+        Calculée sur les lignes où x et y sont renseignés ; les ex aequo comptent pour moitié,
+        comme dans la statistique de Mann-Whitney. Au-dessus de 0,5, le risque croît avec la
+        variable ; en dessous, il décroît. Le Gini 2 x AUC - 1 du notebook 01 garde ce sens ;
+        max(AUC, 1 - AUC), au notebook 02, mesure la force de la relation quel que soit son
+        sens. NaN si la variable est constante ou si une seule classe est présente : aucun
+        classement n'est alors possible.
+        """
+        known = x.notna() & y.notna()
+        score, label = x[known], y[known]
+        if score.nunique() < 2 or label.nunique() < 2:
+            return np.nan
+        return float(roc_auc_score(label, score))
 
 
 @dataclass(frozen=True)
