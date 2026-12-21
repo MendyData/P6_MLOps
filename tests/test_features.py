@@ -93,6 +93,30 @@ def test_bureau_exclut_les_mises_a_jour_posterieures_a_la_demande() -> None:
     assert agg.loc[2, "ACTIVE_COUNT"] == 0 and agg.loc[2, "CLOSED_COUNT"] == 1
 
 
+def test_bureau_dette_des_credits_clotures_definie_comme_celle_des_actifs() -> None:
+    """Dette et part restant due des clôturés : définition des actifs (devise 1, somme, ratio) ;
+    NaN sans crédit clôturé ; retard et montant en retard des clôturés toujours absents."""
+    balance = pd.DataFrame({"SK_ID_BUREAU": [100], "MONTHS_BALANCE": [-1], "STATUS": ["C"]})
+
+    def aggregates(status: str) -> pd.DataFrame:
+        rows = [
+            (1, 100, -10, status, "Consumer credit", "currency 1", -400, 1000.0, 250.0, 0.0, 0, 0),
+            (1, 101, -10, status, "Credit card", "currency 2", -300, 9000.0, 9000.0, 0.0, 0, 0),
+            (2, 200, -30, "Active", "Credit card", "currency 1", -900, 500.0, 100.0, 0.0, 0, 0),
+        ]
+        return TableFeatures.bureau(_bureau(rows), balance)
+
+    closed, active = aggregates("Closed"), aggregates("Active")
+    closed_debt = ["CLOSED_DEBT_SUM", "CLOSED_DEBT_RATIO"]
+    active_debt = ["ACTIVE_DEBT_SUM", "ACTIVE_DEBT_RATIO"]
+    # Client 1 : seul le crédit en devise 1 entre dans les montants, comme pour les actifs
+    assert closed.loc[1, closed_debt].tolist() == pytest.approx([250.0, 0.25])
+    assert closed.loc[1, closed_debt].tolist() == active.loc[1, active_debt].tolist()
+    # Client 2, sans crédit clôturé : dette inconnue, pas nulle
+    assert closed.loc[2, closed_debt].isna().all()
+    assert not {"CLOSED_DAY_OVERDUE_MAX", "CLOSED_OVERDUE_SUM"} & set(closed.columns)
+
+
 def test_bureau_exclut_les_credits_sans_date_de_mise_a_jour_et_le_signale() -> None:
     """Crédit sans date de mise à jour : exclu par prudence, avec un avertissement qui les compte ;
     sans date manquante, le crédit postérieur à la demande est exclu sans avertissement."""

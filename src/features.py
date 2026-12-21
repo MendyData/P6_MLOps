@@ -181,7 +181,8 @@ class TableFeatures:
         - BUREAU_COUNT, BUREAU_ACTIVE_SHARE (part de crédits actifs)
         - BUREAU_HAS_<TYPE> : détient au moins un crédit du type (BUREAU_CREDIT_TYPES)
         Crédits actifs (ACTIVE_) et clôturés (CLOSED_) : voir bureau_status_aggregates
-        (sans les colonnes de retard et de dette pour les clôturés, retirées : voir plus bas).
+        (sans les colonnes de retard pour les clôturés, retirées : voir plus bas ; leur dette
+        et leur part restant due ont la même définition que pour les actifs).
         Historique mensuel (bureau_balance, relié par SK_ID_BUREAU) :
         - BB_MONTHS_COUNT     : nombre de mois observés, tous crédits confondus
         - BB_LATE_SHARE       : mois en retard (statut 1 à 5) / mois observés
@@ -232,11 +233,9 @@ class TableFeatures:
             subset = bureau[bureau["CREDIT_ACTIVE"] == status]
             agg = agg.join(TableFeatures.bureau_status_aggregates(subset, prefix), how="left")
         # Crédits clôturés (02, fiche des crédits clôturés) : retard et montant en retard quasi
-        # nuls, colonnes retirées ; dette restante positive sur 0,6 % des crédits clôturés,
-        # colonnes de dette retirées sans mesure de leur apport.
-        agg = agg.drop(
-            columns=["CLOSED_DAY_OVERDUE_MAX", "CLOSED_OVERDUE_SUM", "CLOSED_DEBT_SUM", "CLOSED_DEBT_RATIO"]
-        )
+        # nuls, colonnes retirées. Dette et part restant due gardées : la part des demandes
+        # concernées dépasse le seuil de 0,1 % de la règle H6 ; apport mesuré au 03, partie 4.
+        agg = agg.drop(columns=["CLOSED_DAY_OVERDUE_MAX", "CLOSED_OVERDUE_SUM"])
 
         # Historique mensuel
         bb = bureau_balance.merge(
