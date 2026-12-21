@@ -56,7 +56,7 @@ REDACTION_NOTE = (
 # Plage des identifiants SK_ID_CURR du jeu (100002 à 456255)
 CLIENT_ID = r"(?:1\d{5}|[23]\d{5}|4[0-5]\d{4})"
 # Fin d'identifiant : ni chiffre, ni partie décimale (évite 135000.5). Une virgule termine
-# l'identifiant (« Client 131838, refusé », séparateur CSV) : un groupe de milliers (307,511)
+# l'identifiant (« Client 145678, refusé », séparateur CSV) : un groupe de milliers (307,511)
 # ne suit jamais six chiffres, il ne peut donc pas être pris pour un identifiant.
 ID_END = r"(?!\d|\.\d)"
 # Identifiant en index d'un tableau, sur l'une des deux lignes qui suivent l'en-tête. Le groupe
@@ -65,7 +65,7 @@ ID_END = r"(?!\d|\.\d)"
 ROW_WITH_CLIENT_ID = re.compile(
     r"(?m)^(?>[^\n]*SK_ID_CURR)[^\n]*\n(?:[^\n]*\n)?\s*(?:\d+\s+)?" + CLIENT_ID + ID_END
 )
-# Client nommé : « Client 131838 », « Client : 131838 », « client n°131838 »
+# Client nommé : « Client 145678 », « Client : 145678 », « client n°145678 »
 NAMED_CLIENT = re.compile(r"[Cc]lient(?:[ \t]*(?::|n°|#)[ \t]*|\s+)" + CLIENT_ID + ID_END)
 # Valeur associée à la clé : dict et JSON (« 'SK_ID_CURR': 123456 », valeur éventuellement
 # entre guillemets), y compris orientés par colonne (to_dict(), to_json() : « 'SK_ID_CURR':

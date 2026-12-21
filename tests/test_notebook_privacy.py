@@ -77,19 +77,19 @@ TRACEBACK_WITH_PATH = [
         # Clients transposés et tronqués (df.head(10).T, largeur de 80 caractères)
         pytest.param(
             "                        0              1  ...              8              9\n"
-            "SK_ID_CURR  268576.000000  282339.000000  ...  188790.000000  211092.000000\n",
+            "SK_ID_CURR  312345.000000  323456.000000  ...  198765.000000  223344.000000\n",
             id="transpose_tronque",
         ),
         # Colonne seule (df["SK_ID_CURR"].head())
         pytest.param("0    123456\n1    234567\nName: SK_ID_CURR, dtype: int64\n", id="colonne_seule"),
         pytest.param("{'SK_ID_CURR': 123456, 'TARGET': 1}\n", id="dict_d_une_ligne"),
-        pytest.param("{'SK_ID_CURR': {0: 268576, 1: 282339}, 'TARGET': {0: 0, 1: 0}}\n", id="to_dict"),
-        pytest.param('{"SK_ID_CURR":{"0":268576,"1":282339},"TARGET":{"0":0,"1":0}}\n', id="to_json"),
+        pytest.param("{'SK_ID_CURR': {0: 312345, 1: 323456}, 'TARGET': {0: 0, 1: 0}}\n", id="to_dict"),
+        pytest.param('{"SK_ID_CURR":{"0":312345,"1":323456},"TARGET":{"0":0,"1":0}}\n', id="to_json"),
         pytest.param("Pandas(Index=43210, TARGET=1, SK_ID_CURR=123456, AMT=250000000.0)\n", id="itertuples"),
         # to_csv sous Windows : fins de ligne CRLF
-        pytest.param("SK_ID_CURR,TARGET,AMT\r\n123456,1,94267.12825072718\r\n", id="to_csv_windows"),
+        pytest.param("SK_ID_CURR,TARGET,AMT\r\n123456,1,87654.32109876543\r\n", id="to_csv_windows"),
         # Format d'affichage des notebooks du projet
-        pytest.param("Client 131838 | probabilité 0.095", id="client_nomme"),
+        pytest.param("Client 145678 | probabilité 0.095", id="client_nomme"),
         # Faux positif assumé : un nunique de SK_ID_CURR dans la plage des identifiants ne se
         # distingue pas d'une ligne de client ; le projet affiche ses comptages avec séparateur
         pytest.param("SK_ID_CURR    307511\nTARGET 2\ndtype: int64\n", id="nunique_retire_par_prudence"),
@@ -106,7 +106,7 @@ def test_sortie_montrant_un_client_detectee(text: str) -> None:
         pytest.param(
             display_output({"application/json": {"SK_ID_CURR": 123456, "TARGET": 1}}), id="sortie_json"
         ),
-        pytest.param(error_output("Client 131838 introuvable", ["KeyError: 131838"]), id="trace_d_erreur"),
+        pytest.param(error_output("Client 145678 introuvable", ["KeyError: 145678"]), id="trace_d_erreur"),
     ],
 )
 def test_client_dans_une_sortie_riche_ou_une_erreur_retire(output: dict) -> None:
