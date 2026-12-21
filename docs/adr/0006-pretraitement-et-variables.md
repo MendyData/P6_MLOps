@@ -14,7 +14,7 @@ d'entraînement.
 
 - **Agrégation** (`src/features.py`) : chaque table d'historique est agrégée par client (filtres
   temporels, code 365 243 des durées non applicables, tolérance d'arrondi sur les montants,
-  statuts d'échéance, compteurs à 0 et indicateurs `HAS_*` pour les clients sans historique), puis
+  statuts d'échéance, compteurs à 0 pour les clients sans historique), puis
   jointe à gauche avec contrôle de cardinalité (`validate="one_to_one"`). Les hypothèses et
   décisions de chaque table sont consignées dans des fiches de décision (notebooks 01 et 02).
 - **Prétraitement** (`Preprocessing.make`, `src/modeling/train.py`), dans le pipeline, donc ajusté

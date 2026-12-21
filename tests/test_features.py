@@ -115,10 +115,12 @@ def test_bureau_exclut_les_credits_sans_date_de_mise_a_jour_et_le_signale() -> N
 
 
 def test_application_nettoie_les_codes_speciaux_et_calcule_les_ratios(raw_dir: Path) -> None:
-    """Code 365243, valeurs « inconnu » déguisées et ratios métier ; une ligne par demande."""
+    """Code 365243, valeurs « inconnu » déguisées et ratios métier ; une ligne par demande.
+    Le code 365243 devient une valeur manquante, sans indicateur séparé qui la répéterait."""
     app = TableFeatures.application(pd.read_csv(raw_dir / "application_train.csv"))
     assert app.index.is_unique and list(app.index) == [1, 2, 3]
-    assert np.isnan(app.loc[2, "DAYS_EMPLOYED"]) and app.loc[2, "DAYS_EMPLOYED_ANOM"] == 1
+    assert app["DAYS_EMPLOYED"].isna().tolist() == [False, True, False]
+    assert "DAYS_EMPLOYED_ANOM" not in app.columns
     assert pd.isna(app.loc[3, "CODE_GENDER"]) and pd.isna(app.loc[2, "NAME_FAMILY_STATUS"])
     assert app.loc[1, "CREDIT_INCOME_RATIO"] == pytest.approx(2.0)
     assert app.loc[1, "EXT_SOURCE_MEAN"] == pytest.approx(0.6)
@@ -203,8 +205,8 @@ HISTORY_FILES = {
 @pytest.mark.parametrize("file_name", list(HISTORY_FILES))
 def test_construction_avec_un_historique_vide(raw_dir: Path, file_name: str) -> None:
     """Table d'historique réduite à son en-tête : aucune ligne créée ni perdue, schéma inchangé,
-    indicateur de présence et compteurs à 0. Les lignes de clients sans demande (client 99) sont
-    déjà ignorées par la construction de référence."""
+    compteurs à 0. Les lignes de clients sans demande (client 99) sont déjà ignorées par la
+    construction de référence."""
     reference_train, reference_test = FeatureBuilder(raw_dir).build()
     pd.read_csv(raw_dir / file_name).iloc[:0].to_csv(raw_dir / file_name, index=False)
 
@@ -215,22 +217,24 @@ def test_construction_avec_un_historique_vide(raw_dir: Path, file_name: str) -> 
     assert list(test.columns) == list(reference_test.columns)
     family = HISTORY_FILES[file_name]
     data = pd.concat([train.drop(columns="TARGET"), test])
-    assert (data[f"HAS_{family}_HISTORY"] == 0).all()
     count_cols = HISTORY_TABLES[family]
     assert (data[count_cols] == 0).all().all()
     assert (data[count_cols].dtypes == "int64").all()
     # Les autres familles ne sont pas affectées
-    other = next(name for name in HISTORY_TABLES if name != family)
-    pd.testing.assert_series_equal(train[f"HAS_{other}_HISTORY"], reference_train[f"HAS_{other}_HISTORY"])
+    other = HISTORY_TABLES[next(name for name in HISTORY_TABLES if name != family)]
+    pd.testing.assert_frame_equal(train[other], reference_train[other])
 
 
 def test_construction_client_sans_aucun_historique(raw_dir: Path) -> None:
-    """Client 3, absent de toutes les tables d'historique : indicateurs et compteurs à 0,
-    parts et ratios manquants (non définis), jamais remplacés par 0."""
+    """Client 3, absent de toutes les tables d'historique : compteurs et indicateurs de détention
+    à 0, parts et ratios manquants (non définis), jamais remplacés par 0. Le premier compteur de
+    chaque table suffit à repérer l'absence d'historique : aucun indicateur de présence en double."""
     train, _ = FeatureBuilder(raw_dir).build()
     client = train.loc[3]
-    for family, count_cols in HISTORY_TABLES.items():
-        assert client[f"HAS_{family}_HISTORY"] == 0
+    assert not train.columns.str.fullmatch(r"HAS_[A-Z]+_HISTORY").any()
+    first_counts = [count_cols[0] for count_cols in HISTORY_TABLES.values()]
+    assert (train.loc[2, first_counts] > 0).all()  # client 2, présent dans toutes les tables
+    for count_cols in HISTORY_TABLES.values():
         assert (client[count_cols] == 0).all()
     has_cols = [c for c in train.columns if c.startswith("BUREAU_HAS_")]
     assert (client[has_cols] == 0).all()

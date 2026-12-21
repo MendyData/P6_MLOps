@@ -59,7 +59,8 @@ AMOUNT_TOLERANCE = 0.01
 # Fenêtre de récence pour les échéances (seule table où la récence est discriminante : 01, 8.4)
 RECENT_DAYS = 365
 
-# Indicateur de présence et compteurs mis à 0 en l'absence d'historique (01, 8.7)
+# Compteurs mis à 0 en l'absence d'historique (01, 8.7). Le premier de chaque table vaut 0
+# exactement pour les clients absents de la table : il tient lieu d'indicateur de présence.
 HISTORY_TABLES = {
     "BUREAU": ["BUREAU_COUNT", "ACTIVE_COUNT", "CLOSED_COUNT", "BB_MONTHS_COUNT"],
     "PREV": ["PREV_COUNT"],
@@ -92,7 +93,8 @@ class TableFeatures:
         """Nettoyage de application_{train|test} et variables métier.
 
         Nettoyage (fiches du notebook 01) :
-        - DAYS_EMPLOYED = 365243 -> NaN, avec l'indicateur DAYS_EMPLOYED_ANOM (4.1) ;
+        - DAYS_EMPLOYED = 365243 -> NaN (4.1), sans indicateur séparé : il serait identique à
+          DAYS_EMPLOYED manquant ;
         - CODE_GENDER = XNA et NAME_FAMILY_STATUS = Unknown -> NaN (4.2) ;
         - revenu incohérent (taux d'effort < MIN_EFFORT_RATE) -> NaN (4.3).
 
@@ -108,7 +110,6 @@ class TableFeatures:
         df = app.copy()
 
         # Codes spéciaux et valeurs « inconnu » déguisées
-        df["DAYS_EMPLOYED_ANOM"] = (df["DAYS_EMPLOYED"] == DAYS_SENTINEL).astype("int64")
         df["DAYS_EMPLOYED"] = df["DAYS_EMPLOYED"].replace(DAYS_SENTINEL, np.nan)
         df["CODE_GENDER"] = df["CODE_GENDER"].replace("XNA", np.nan)
         df["NAME_FAMILY_STATUS"] = df["NAME_FAMILY_STATUS"].replace("Unknown", np.nan)
@@ -550,9 +551,8 @@ class FeatureBuilder:
         for table in history:
             data = data.merge(table, left_index=True, right_index=True, how="left", validate="one_to_one")
 
-        # Absence d'historique : indicateur explicite, compteurs à 0 ; moyennes et ratios restent NaN
-        for name, count_cols in HISTORY_TABLES.items():
-            data[f"HAS_{name}_HISTORY"] = data[count_cols[0]].notna().astype("int64")
+        # Absence d'historique : compteurs à 0 ; moyennes et ratios restent NaN
+        for count_cols in HISTORY_TABLES.values():
             data[count_cols] = data[count_cols].fillna(0).astype("int64")
         # Compteurs de détention : 0 pour les clients absents de bureau
         has_cols = [c for c in data.columns if c.startswith("BUREAU_HAS_")]
