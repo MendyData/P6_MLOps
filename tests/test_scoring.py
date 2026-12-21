@@ -124,13 +124,14 @@ def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, 
             "valeur manquante dans une variable entière : FLAG",
             id="manquante",
         ),
-        # Une valeur infinie n'existe pas dans les données préparées (ratios protégés)
+        # Une valeur infinie n'existe pas dans les données préparées (ratios protégés) ; aucun
+        # entier ne la représente
         pytest.param(
             np.int64,
             "FLAG",
             np.float64,
             np.inf,
-            "valeur infinie dans une variable numérique : FLAG",
+            "conversion impossible vers le type int64 : FLAG",
             id="infinie_entier",
         ),
         pytest.param(
@@ -147,7 +148,7 @@ def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, 
             "FLAG",
             np.float64,
             1.5,
-            "valeur non entière dans une variable entière : FLAG",
+            "valeur non entière ou hors de l'étendue du type int64 : FLAG",
             id="non_entiere",
         ),
         pytest.param(
@@ -155,8 +156,17 @@ def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, 
             "FLAG",
             object,
             "deux",
-            "valeur non numérique dans une variable entière : FLAG",
+            "conversion impossible vers le type int64 : FLAG",
             id="non_numerique",
+        ),
+        # Une date deviendrait un nombre de nanosecondes sans erreur de conversion
+        pytest.param(
+            np.int64,
+            "FLAG",
+            "datetime64[ns]",
+            pd.Timestamp("2020-01-01"),
+            "conversion impossible vers le type int64 : FLAG",
+            id="date",
         ),
         # Hors de l'étendue du type, la conversion boucle (300 -> 44 en int8, 2^63 -> -2^63 en int64)
         pytest.param(
@@ -165,17 +175,22 @@ def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, 
         pytest.param(
             np.int64, "FLAG", np.float64, 2.0**63, "hors de l'étendue du type int64 : FLAG", id="int64_2p63"
         ),
-        # Entier Python que float64 arrondit sur la borne (-2^63 - 1 -> -2^63) : comparé exactement
+        # Entier Python juste sous la borne, que float64 arrondirait sur -2^63
         pytest.param(
             np.int64,
             "FLAG",
             object,
             -(2**63) - 1,
-            "hors de l'étendue du type int64 : FLAG",
+            "conversion impossible vers le type int64 : FLAG",
             id="int64_sous_la_borne",
         ),
         pytest.param(
-            np.uint8, "FLAG", np.float64, -1.0, "hors de l'étendue du type uint8 : FLAG", id="uint8_negatif"
+            np.uint8,
+            "FLAG",
+            np.float64,
+            -1.0,
+            "conversion impossible vers le type uint8 : FLAG",
+            id="uint8_negatif",
         ),
         pytest.param(
             np.int64,

@@ -14,12 +14,18 @@ Sortie : un DataFrame avec, pour chaque demande,
 - threshold   : seuil appliqué.
 
 Requêtes refusées (ValueError explicite qui nomme la variable) : variable attendue absente ;
-dans une variable entière à l'entraînement, valeur manquante, non numérique, non entière ou
-hors de l'étendue de son type ; valeur infinie dans une variable numérique ; valeur
-inconvertible vers le type d'entraînement. Une valeur infinie n'existe pas dans les données
-préparées (les ratios sont protégés contre la division par zéro) : la confier aux arbres la
-rangerait silencieusement avec les valeurs extrêmes. Une valeur non entière ou hors étendue
-serait tronquée ou bouclée sans erreur par la conversion entière (1,5 -> 1, 300 -> 44 en int8).
+dans une variable entière à l'entraînement, valeur manquante, ou valeur non entière ou hors de
+l'étendue de son type ; valeur infinie dans une variable numérique ; conversion impossible vers
+le type d'entraînement (texte non numérique ; date, durée ou nombre complexe pour une variable
+entière). Une valeur infinie n'existe pas dans les données préparées (les ratios sont protégés
+contre la division par zéro) : la confier aux arbres la rangerait silencieusement avec les
+valeurs extrêmes. Une valeur non entière ou hors étendue serait tronquée ou bouclée sans erreur
+par la conversion entière (1,5 -> 1, 300 -> 44 en int8).
+
+Chargé par MLflow, le modèle ne reçoit une requête qu'après sa signature : un DataFrame y est
+contrôlé plus strictement (2.0 y est refusé pour une variable int64), et une requête JSON du
+serveur de scoring y est convertie aux types de la signature, si bien qu'une valeur non entière
+d'une variable int64 arrive déjà tronquée (1,5 devient 1) et n'est plus détectable ici.
 """
 
 from dataclasses import dataclass
@@ -82,72 +88,30 @@ class CreditScoringModel(PythonModel):
         comme une modalité inconnue, ce qui fausserait le score sans erreur.
         Par le serveur de scoring MLflow, la signature type déjà la colonne en chaîne avec NaN.
         """
+        converted = {}
         for column, dtype in self.feature_dtypes.items():
-            if pd.api.types.is_integer_dtype(dtype):
-                self._check_integer_values(column, features[column], np.dtype(dtype))
-        try:
-            X = features.astype(self.feature_dtypes)
-        except (IntCastingNaNError, OverflowError, TypeError, ValueError) as error:
-            raise self._conversion_error(features) from error
+            values = features[column]
+            integer = pd.api.types.is_integer_dtype(dtype)
+            if integer and values.isna().any():
+                raise ValueError(f"valeur manquante dans une variable entière : {column}")
+            try:
+                # Une date, une durée (en nanosecondes) ou un complexe (partie réelle) deviendrait
+                # un entier sans erreur : ce n'est pas une valeur entière
+                if integer and values.dtype.kind in "mMc":
+                    raise TypeError(f"type {values.dtype} non convertible en entier")
+                converted[column] = values.astype(pd.api.types.pandas_dtype(dtype))
+            except (IntCastingNaNError, OverflowError, TypeError, ValueError) as error:
+                raise ValueError(f"conversion impossible vers le type {dtype} : {column}") from error
+            # La conversion entière tronque (1,5 -> 1) et boucle hors de l'étendue du type
+            # (300 -> 44 en int8) sans erreur : la valeur convertie doit égaler la valeur reçue
+            if integer and not converted[column].eq(pd.to_numeric(values, errors="coerce")).all():
+                raise ValueError(f"valeur non entière ou hors de l'étendue du type {dtype} : {column}")
+        X = pd.DataFrame(converted, index=features.index)
         numeric = X.select_dtypes(include="number")
         infinite = [str(column) for column in numeric.columns if np.isinf(numeric[column]).any()]
         if infinite:
             raise ValueError(f"valeur infinie dans une variable numérique : {', '.join(infinite)}")
         return X
-
-    @staticmethod
-    def _check_integer_values(column: str, values: pd.Series, dtype: np.dtype) -> None:
-        """Refuse, avant la conversion, une valeur qu'un type entier ne représente pas exactement.
-
-        La conversion entière ne signale ni la troncature (1,5 -> 1) ni le bouclage hors de
-        l'étendue du type (300 -> 44 en int8), et lève une OverflowError anonyme pour l'infini
-        dans une colonne object : chaque cas est refusé ici en nommant la variable.
-        """
-        if values.isna().any():
-            raise ValueError(f"valeur manquante dans une variable entière : {column}")
-        # Une date ou une durée deviendrait un nombre de nanosecondes, un complexe n'est pas
-        # ordonné : aucun n'est une valeur entière
-        temporal = pd.api.types.is_datetime64_any_dtype(values) or pd.api.types.is_timedelta64_dtype(values)
-        numbers = pd.to_numeric(values, errors="coerce")
-        if temporal or numbers.isna().any() or pd.api.types.is_complex_dtype(numbers):
-            raise ValueError(f"valeur non numérique dans une variable entière : {column}")
-        if pd.api.types.is_float_dtype(numbers):
-            if np.isinf(numbers).any():
-                raise ValueError(f"valeur infinie dans une variable numérique : {column}")
-            if (numbers != np.floor(numbers)).any():
-                raise ValueError(f"valeur non entière dans une variable entière : {column}")
-        if CreditScoringModel._outside_integer_range(values, numbers, np.iinfo(dtype)).any():
-            raise ValueError(f"valeur hors de l'étendue du type {dtype} : {column}")
-
-    @staticmethod
-    def _outside_integer_range(values: pd.Series, numbers: pd.Series, limits: np.iinfo) -> pd.Series:
-        """Indique, valeur par valeur, celles qui sortent de l'étendue exacte du type entier.
-
-        En float64, la borne haute 2^63 - 1 s'arrondit à 2^63 : comparer avec `limits.max`
-        laisserait passer 2^63, que la conversion boucle ensuite en -2^63. La comparaison se
-        fait donc avec la borne haute exclue `max + 1`, puissance de deux exacte en float64.
-        """
-        if not pd.api.types.is_float_dtype(numbers):
-            # Colonne entière : numpy compare exactement avec des bornes hors du type de la colonne
-            return (numbers < limits.min) | (numbers > limits.max)
-        outside = (numbers < float(limits.min)) | (numbers >= float(limits.max + 1))
-        if values.dtype == object:
-            # to_numeric passe en float64 les entiers Python hors de int64 et uint64 ; l'arrondi
-            # peut ramener une valeur hors étendue sur une borne (-2^63 - 1 -> -2^63). Ces entiers
-            # sont comparés exactement, un par un (seulement dans ce cas, plus coûteux)
-            exact = values.map(lambda value: isinstance(value, int) and not limits.min <= value <= limits.max)
-            outside = outside | exact.astype(bool)
-        return outside
-
-    def _conversion_error(self, features: pd.DataFrame) -> ValueError:
-        """Erreur lisible qui nomme la première variable dont la conversion de type échoue."""
-        for column, dtype in self.feature_dtypes.items():
-            try:
-                # Même conversion que l'appel groupé, limitée à une colonne
-                features[[column]].astype({column: dtype})
-            except (IntCastingNaNError, OverflowError, TypeError, ValueError):
-                return ValueError(f"conversion impossible vers le type {dtype} : {column}")
-        return ValueError("conversion impossible vers les types de l'entraînement")
 
 
 # eq=False : l'égalité générée comparerait des DataFrame, ce qui lève « truth value ambiguous »
