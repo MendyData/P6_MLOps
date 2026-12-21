@@ -279,16 +279,10 @@ class TableFeatures:
         - APPROVED_CNT_PAYMENT_MEAN : durée moyenne, en nombre d'échéances
         - APPROVED_AMT_CREDIT_SUM
         Demandes refusées (REFUSED_) : REFUSED_AMT_APPLICATION_MEAN
-
-        Le code 365243 des colonnes DAYS_* est remplacé par NaN (même sens qu'en 4.1).
         """
-        prev = previous.copy()
-        days_cols = [c for c in prev.columns if c.startswith("DAYS_")]
-        prev[days_cols] = prev[days_cols].replace(DAYS_SENTINEL, np.nan)
-
-        status = prev["NAME_CONTRACT_STATUS"]
+        status = previous["NAME_CONTRACT_STATUS"]
         agg = (
-            prev.assign(is_approved=status.eq("Approved"), is_refused=status.eq("Refused"))
+            previous.assign(is_approved=status.eq("Approved"), is_refused=status.eq("Refused"))
             .groupby("SK_ID_CURR")
             .agg(
                 PREV_COUNT=("SK_ID_PREV", "size"),
@@ -301,13 +295,13 @@ class TableFeatures:
 
         # Chronologie : demande la plus récente, et refus le plus récent.
         # En cas d'égalité de date, SK_ID_PREV départage pour un résultat déterministe.
-        ordered = prev.sort_values(["SK_ID_CURR", "DAYS_DECISION", "SK_ID_PREV"])
+        ordered = previous.sort_values(["SK_ID_CURR", "DAYS_DECISION", "SK_ID_PREV"])
         agg["PREV_LAST_STATUS"] = ordered.groupby("SK_ID_CURR")["NAME_CONTRACT_STATUS"].last()
         refused = ordered[ordered["NAME_CONTRACT_STATUS"] == "Refused"]
         agg["PREV_LAST_REJECT_REASON"] = refused.groupby("SK_ID_CURR")["CODE_REJECT_REASON"].last()
 
         # Demandes acceptées
-        approved = prev[status == "Approved"].assign(
+        approved = previous[status == "Approved"].assign(
             credit_application_ratio=lambda d: TableFeatures._safe_ratio(
                 d["AMT_CREDIT"], d["AMT_APPLICATION"]
             ),
@@ -327,7 +321,7 @@ class TableFeatures:
 
         # Demandes refusées
         agg = agg.join(
-            prev[status == "Refused"]
+            previous[status == "Refused"]
             .groupby("SK_ID_CURR")
             .agg(REFUSED_AMT_APPLICATION_MEAN=("AMT_APPLICATION", "mean")),
             how="left",
