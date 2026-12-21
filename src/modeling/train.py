@@ -561,6 +561,8 @@ class CVResult:
     best_iterations: list[int] = field(default_factory=list)  # nombre d'arbres retenu (LightGBM)
     # Positions des demandes de chaque pli de validation : comparaisons appariées pli par pli
     valid_indices: list[npt.NDArray[np.int_]] = field(default_factory=list)
+    # Durée de toute la validation croisée, en secondes : entraînements, prédictions et AUC
+    # d'entraînement de chaque pli, et non le seul temps d'entraînement
     fit_seconds: float = 0.0
     # Coûts FN et FP du seuil optimal et des coûts par pli
     business_cost: BusinessCost = field(default_factory=BusinessCost)

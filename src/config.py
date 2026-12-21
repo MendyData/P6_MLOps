@@ -143,10 +143,12 @@ COST_GAP_SE_MULTIPLIER = 3
 # grandeur : l'optimisation des hyperparamètres gagne environ 2 % de coût.
 COST_EQUIVALENCE_MARGIN = 0.01
 # Choix de l'algorithme parmi les modèles équivalents (notebook 03, partie 2) : le moins coûteux,
-# sauf si un autre s'entraîne au moins 1,5 fois plus vite. Les temps d'entraînement varient d'une
-# exécution à l'autre ; un ratio net rend le choix stable face à ces petites variations (LightGBM
-# a été 2,3 et 2,9 fois plus rapide que HistGradientBoosting lors des exécutions des 7 et
-# 8 décembre 2026 ; ratio fixé le 8 décembre, après ces deux exécutions).
+# sauf si la validation croisée d'un autre est au moins 1,5 fois plus rapide. La durée comparée,
+# fit_seconds, couvre toute la validation croisée (entraînements, prédictions et AUC
+# d'entraînement de chaque pli). Elle varie d'une exécution à l'autre ; un ratio net rend le choix
+# stable face à ces petites variations (LightGBM a été 2,3 et 2,9 fois plus rapide que
+# HistGradientBoosting lors des exécutions des 7 et 8 décembre 2026 ; ratio fixé le 8 décembre,
+# après ces deux exécutions).
 MIN_SPEEDUP_RATIO = 1.5
 
 # --- MLflow ---------------------------------------------------------------
