@@ -247,12 +247,9 @@ class PromotionGuard:
         écart observé, marge, champion comparé et limite de coût OOF qui en découle.
         """
         tolerance = self.gap_tolerance(candidate)
-        limit = self._comparison_limit(candidate, champion)
-        compared = (
-            champion.version
-            if champion is not None and champion.version != candidate.version
-            else NO_CHAMPION
-        )
+        limit, _ = self._comparison(candidate, champion)
+        rival = self._compared_champion(candidate, champion)
+        compared = NO_CHAMPION if rival is None else rival.version
         return {
             "garde_seuil_auc": str(self.auc_suspicion_threshold),
             "garde_multiplicateur_erreur_type": f"{self.cost_gap_se_multiplier:g}",
@@ -268,46 +265,59 @@ class PromotionGuard:
         """Écart absolu entre le coût moyen du jeu d'évaluation et le coût moyen OOF."""
         return abs(candidate.holdout_cost_mean - candidate.oof_cost_mean)
 
-    def _comparison_limit(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> float | None:
-        """Coût OOF au-delà duquel la candidate est refusée face au champion, ou None.
+    @staticmethod
+    def _compared_champion(
+        candidate: VersionMetrics, champion: VersionMetrics | None
+    ) -> VersionMetrics | None:
+        """Champion face auquel juger la candidate, ou None : pas de champion, ou version déjà champion."""
+        if champion is None or champion.version == candidate.version:
+            return None
+        return champion
 
-        None : pas de champion, version déjà champion, ou versions non comparables (données ou
-        coûts métier différents).
+    def _comparison(
+        self, candidate: VersionMetrics, champion: VersionMetrics | None
+    ) -> tuple[float | None, list[str]]:
+        """Comparaison au champion : limite de coût OOF et motifs de refus qui en découlent.
+
+        Seul endroit qui décide de la comparabilité. La limite est le coût OOF au-delà duquel la
+        candidate est refusée ; elle vaut None s'il n'y a rien à comparer (pas de champion,
+        version déjà champion : aucun motif) ou si les versions ne sont pas comparables (données
+        ou coûts métier différents : un motif pour chaque différence, promotion manuelle).
         """
-        if champion is None or champion.version == candidate.version:
-            return None
-        if champion.data_version != candidate.data_version:
-            return None
-        if (candidate.cost_fn, candidate.cost_fp) != (champion.cost_fn, champion.cost_fp):
-            return None
-        return champion.oof_cost_mean * (1 + self.cost_margin)
-
-    def refusals(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> list[str]:
-        """Renvoie les motifs de refus ; une liste vide autorise la promotion."""
-        reasons = self._version_checks(candidate)
-        # Pas de champion, ou version déjà champion : rien à comparer
-        if champion is None or champion.version == candidate.version:
-            return reasons
-        if champion.data_version != candidate.data_version:
+        rival = self._compared_champion(candidate, champion)
+        if rival is None:
+            return None, []
+        reasons: list[str] = []
+        if rival.data_version != candidate.data_version:
             reasons.append(
-                f"données différentes du champion (version {champion.version}) : coûts non "
+                f"données différentes du champion (version {rival.version}) : coûts non "
                 "comparables, promotion à décider et à faire manuellement"
             )
-        if (candidate.cost_fn, candidate.cost_fp) != (champion.cost_fn, champion.cost_fp):
+        if (candidate.cost_fn, candidate.cost_fp) != (rival.cost_fn, rival.cost_fp):
             reasons.append(
-                f"coûts métier différents du champion (version {champion.version}) : FN / FP "
-                f"{candidate.cost_fn:g} / {candidate.cost_fp:g} contre {champion.cost_fn:g} / "
-                f"{champion.cost_fp:g}, coûts OOF non comparables, promotion à décider et à "
+                f"coûts métier différents du champion (version {rival.version}) : FN / FP "
+                f"{candidate.cost_fn:g} / {candidate.cost_fp:g} contre {rival.cost_fn:g} / "
+                f"{rival.cost_fp:g}, coûts OOF non comparables, promotion à décider et à "
                 "faire manuellement"
             )
-        limit = self._comparison_limit(candidate, champion)
-        if limit is not None and candidate.oof_cost_mean > limit:
+        if reasons:
+            return None, reasons
+        limit = rival.oof_cost_mean * (1 + self.cost_margin)
+        if candidate.oof_cost_mean > limit:
             reasons.append(
                 f"coût moyen OOF {candidate.oof_cost_mean:.4f} supérieur à celui du "
-                f"champion (version {champion.version}) : {champion.oof_cost_mean:.4f}, au-delà "
+                f"champion (version {rival.version}) : {rival.oof_cost_mean:.4f}, au-delà "
                 f"de la marge d'équivalence de {self.cost_margin:.1%} (limite {limit:.4f})"
             )
-        return reasons
+        return limit, reasons
+
+    def refusals(self, candidate: VersionMetrics, champion: VersionMetrics | None) -> list[str]:
+        """Renvoie les motifs de refus ; une liste vide autorise la promotion.
+
+        Contrôles de la version seule d'abord, puis motifs de la comparaison au champion.
+        """
+        _, comparison_reasons = self._comparison(candidate, champion)
+        return self._version_checks(candidate) + comparison_reasons
 
     def _version_checks(self, candidate: VersionMetrics) -> list[str]:
         """Contrôles qui ne dépendent que de la version candidate."""
