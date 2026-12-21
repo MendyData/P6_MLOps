@@ -102,10 +102,6 @@ target/
 .kaggle/
 kaggle.json
 
-# Prompt Claude
-contexte.md
-CLAUDE.md
-
 # Documentation : seules les décisions d'architecture (docs/adr/) sont publiées ; notes de
 # travail personnelles dans training/, hors Git
 /docs/*
