@@ -561,16 +561,19 @@ class CVResult:
     # Coûts FN et FP du seuil optimal et des coûts par pli
     business_cost: BusinessCost = field(default_factory=BusinessCost)
 
-    def fold_costs(self, y: Vector) -> npt.NDArray[np.float64]:
+    def fold_costs(self, y: Vector, threshold: float | None = None) -> npt.NDArray[np.float64]:
         """Coût moyen de chaque pli de validation, au seuil qui minimise le coût OOF global.
 
         Le seuil est celui que ce modèle appliquerait : chaque variante est jugée à son optimum.
         Limite : le pli évalué participe au choix de ce seuil commun, dont l'incertitude touche
         tous les plis de la même façon ; la dispersion entre plis ne la voit pas et sous-estime
         donc un peu l'incertitude du coût. Elle suffit pour comparer des variantes entre elles.
+        ``threshold`` : ce seuil, s'il est déjà calculé sur ces étiquettes (summary), pour ne pas
+        parcourir deux fois la courbe de coût ; sans lui, il est recalculé.
         """
         labels = self._labels(y)
-        threshold, _ = self.business_cost.best_threshold(labels, self.oof)
+        if threshold is None:
+            threshold, _ = self.business_cost.best_threshold(labels, self.oof)
         costs = [
             self.business_cost.compute(labels[idx], (self.oof[idx] >= threshold).astype(int))["cost_mean"]
             for idx in self.valid_indices
@@ -586,7 +589,7 @@ class CVResult:
         labels = self._labels(y)
         threshold, _ = self.business_cost.best_threshold(labels, self.oof)
         metrics = ScoreEvaluator(self.business_cost).evaluate(labels, self.oof, threshold)
-        fold_costs = self.fold_costs(labels)
+        fold_costs = self.fold_costs(labels, threshold)
         metrics.update(
             {
                 "cv_auc_mean": float(np.mean(self.fold_auc)),
