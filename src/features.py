@@ -32,7 +32,8 @@ from sklearn.metrics import roc_auc_score
 DAYS_SENTINEL = 365243
 
 # Taux d'effort (annuité / revenu) en dessous duquel le revenu est jugé incohérent.
-# Seul le dossier à 117 M est concerné (0,02 % ; le suivant est à 0,33 %) : voir 01, 4.3.
+# Une seule demande est concernée (taux d'effort de 0,02 %), ce que vérifie le notebook 02
+# (partie 5) : voir 01, 4.3.
 MIN_EFFORT_RATE = 0.001
 
 # Statuts de retard de bureau_balance (1 : 1-30 jours ... 5 : plus de 120 jours)

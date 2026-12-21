@@ -43,7 +43,7 @@ def error_output(evalue: str, traceback: list[str]) -> dict:
     return nbformat.v4.new_output("error", ename="FileNotFoundError", evalue=evalue, traceback=traceback)
 
 
-TOP_INCOMES = "        SK_ID_CURR  TARGET  AMT_INCOME_TOTAL\n10196       114967       1  117,000,000.0000\n"
+TOP_INCOMES = "        SK_ID_CURR  TARGET  AMT_INCOME_TOTAL\n43210       123456       1  250,000,000.0000\n"
 AGGREGATE = (
     "Clients distincts (SK_ID_CURR) : 246,008\n"
     "                              nb_manquants  taux_manquant\n"
@@ -63,15 +63,15 @@ TRACEBACK_WITH_PATH = [
     [
         pytest.param(TOP_INCOMES, id="tableau_head"),
         pytest.param(
-            "            revenu_brut\nSK_ID_CURR             \n114967      117000000.0\n", id="index_client"
+            "            revenu_brut\nSK_ID_CURR             \n123456      250000000.0\n", id="index_client"
         ),
         # Ligne d'un DataFrame affichée en Series (df.iloc[0])
         pytest.param(
-            "SK_ID_CURR    114967\nTARGET             1\nName: 10196, dtype: int64\n", id="ligne_iloc"
+            "SK_ID_CURR    123456\nTARGET             1\nName: 43210, dtype: int64\n", id="ligne_iloc"
         ),
         # Identifiant hors de la première colonne : aligné à droite sous son en-tête
         pytest.param(
-            "       TARGET  SK_ID_CURR          AMT\n10196       1      114967  117000000.0\n",
+            "       TARGET  SK_ID_CURR          AMT\n43210       1      123456  250000000.0\n",
             id="colonne_quelconque",
         ),
         # Clients transposés et tronqués (df.head(10).T, largeur de 80 caractères)
@@ -81,13 +81,13 @@ TRACEBACK_WITH_PATH = [
             id="transpose_tronque",
         ),
         # Colonne seule (df["SK_ID_CURR"].head())
-        pytest.param("0    114967\n1    200001\nName: SK_ID_CURR, dtype: int64\n", id="colonne_seule"),
-        pytest.param("{'SK_ID_CURR': 114967, 'TARGET': 1}\n", id="dict_d_une_ligne"),
+        pytest.param("0    123456\n1    234567\nName: SK_ID_CURR, dtype: int64\n", id="colonne_seule"),
+        pytest.param("{'SK_ID_CURR': 123456, 'TARGET': 1}\n", id="dict_d_une_ligne"),
         pytest.param("{'SK_ID_CURR': {0: 268576, 1: 282339}, 'TARGET': {0: 0, 1: 0}}\n", id="to_dict"),
         pytest.param('{"SK_ID_CURR":{"0":268576,"1":282339},"TARGET":{"0":0,"1":0}}\n', id="to_json"),
-        pytest.param("Pandas(Index=10196, TARGET=1, SK_ID_CURR=114967, AMT=117000000.0)\n", id="itertuples"),
+        pytest.param("Pandas(Index=43210, TARGET=1, SK_ID_CURR=123456, AMT=250000000.0)\n", id="itertuples"),
         # to_csv sous Windows : fins de ligne CRLF
-        pytest.param("SK_ID_CURR,TARGET,AMT\r\n114967,1,94267.12825072718\r\n", id="to_csv_windows"),
+        pytest.param("SK_ID_CURR,TARGET,AMT\r\n123456,1,94267.12825072718\r\n", id="to_csv_windows"),
         # Format d'affichage des notebooks du projet
         pytest.param("Client 131838 | probabilité 0.095", id="client_nomme"),
         # Faux positif assumé : un nunique de SK_ID_CURR dans la plage des identifiants ne se
@@ -104,7 +104,7 @@ def test_sortie_montrant_un_client_detectee(text: str) -> None:
     "output",
     [
         pytest.param(
-            display_output({"application/json": {"SK_ID_CURR": 114967, "TARGET": 1}}), id="sortie_json"
+            display_output({"application/json": {"SK_ID_CURR": 123456, "TARGET": 1}}), id="sortie_json"
         ),
         pytest.param(error_output("Client 131838 introuvable", ["KeyError: 131838"]), id="trace_d_erreur"),
     ],
@@ -180,7 +180,7 @@ def test_retrait_sans_modifier_l_original_et_idempotent() -> None:
     assert positions == [1]
     assert NotebookPrivacy.output_text(redacted["cells"][1]["outputs"][0]) == REDACTION_NOTE
     assert redacted["cells"][0]["outputs"] == notebook["cells"][0]["outputs"]
-    assert "114967" in NotebookPrivacy.output_text(notebook["cells"][1]["outputs"][0])
+    assert "123456" in NotebookPrivacy.output_text(notebook["cells"][1]["outputs"][0])
     assert NotebookPrivacy.redact(redacted)[1] == []
 
 
@@ -271,7 +271,7 @@ def test_ligne_de_commande(tmp_path: Path) -> None:
     assert PrivacyCli.main(["--check", str(path)]) == 1
     assert PrivacyCli.main(["--redact", str(path)]) == 0
     assert PrivacyCli.main(["--check", str(path)]) == 0
-    assert "114967" not in path.read_text(encoding="utf-8")
+    assert "123456" not in path.read_text(encoding="utf-8")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["nb.ipynb"]
 
 

@@ -21,7 +21,7 @@ Le filet tranche du côté de la prudence : une statistique de la colonne SK_ID_
 dans la plage des identifiants (nunique égal à 307511, globalement ou par classe) est retirée
 comme une ligne de client, car rien ne les distingue dans le texte. Les sorties d'exploration
 courantes (info(), describe(), comptages avec séparateur de milliers) ne sont pas visées.
-Limites : une colonne d'identifiants passée en float64 dans un tableau (« 114967.0 »), un CSV
+Limites : une colonne d'identifiants passée en float64 dans un tableau (« 123456.0 »), un CSV
 dont l'identifiant n'est pas en première colonne, le JSON orienté « split » (colonnes et
 valeurs dans deux listes séparées) et les sorties que le texte ne trahit pas (graphique,
 tableau stylé en HTML seul) relèvent du tag.
@@ -67,10 +67,10 @@ ROW_WITH_CLIENT_ID = re.compile(
 )
 # Client nommé : « Client 131838 », « Client : 131838 », « client n°131838 »
 NAMED_CLIENT = re.compile(r"[Cc]lient(?:[ \t]*(?::|n°|#)[ \t]*|\s+)" + CLIENT_ID + ID_END)
-# Valeur associée à la clé : dict et JSON (« 'SK_ID_CURR': 114967 », valeur éventuellement
+# Valeur associée à la clé : dict et JSON (« 'SK_ID_CURR': 123456 », valeur éventuellement
 # entre guillemets), y compris orientés par colonne (to_dict(), to_json() : « 'SK_ID_CURR':
-# {0: 114967 », « "SK_ID_CURR":{"0":114967 »), tuple nommé (« SK_ID_CURR=114967 »), scalaire
-# NumPy 2 (« np.int64(114967) »). Une valeur passée en float64 s'écrit « 114967.0 » : la partie
+# {0: 123456 », « "SK_ID_CURR":{"0":123456 »), tuple nommé (« SK_ID_CURR=123456 »), scalaire
+# NumPy 2 (« np.int64(123456) »). Une valeur passée en float64 s'écrit « 123456.0 » : la partie
 # décimale nulle est acceptée.
 KEYED_CLIENT_ID = re.compile(
     r"\bSK_ID_CURR['\"]?[ \t]*[:=][ \t]*(?:\{[ \t]*(?:\d+|['\"][^'\"\n]{0,64}['\"])[ \t]*:[ \t]*)?"
