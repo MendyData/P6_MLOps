@@ -223,7 +223,18 @@ jobs:
       # Il n'a pas de seuil de sévérité : TOUTE vulnérabilité connue fait échouer le job,
       # ce qui est plus strict que HIGH/CRITICAL. Une exception éventuelle s'écrit avec
       # --ignore-vuln <identifiant>, justifiée dans ce fichier.
+      #
+      # Exceptions en vigueur depuis le 22 décembre 2026 : aucune version corrigée n'est publiée
+      # (lightgbm 4.7.0 et pillow 13.0.0 sont les dernières versions). À retirer avec la montée
+      # de version dès qu'une version corrigée paraît (uv lock --upgrade-package <paquet>).
+      # - CVE-2026-92786 (lightgbm) : écriture hors limites lors du calcul des contributions
+      #   (SHAP) d'un fichier de modèle forgé. Le projet ne charge que les modèles qu'il entraîne,
+      #   depuis son registre MLflow local ; aucun fichier de modèle extérieur n'est accepté.
+      # - CVE-2026-137940 (pillow) : arrêt du processus par une division ImageMath sur une image
+      #   TIFF forgée. Pillow ne sert qu'à matplotlib pour écrire les figures ; le projet
+      #   n'ouvre aucune image et n'utilise pas ImageMath.
       - name: Audit des vulnérabilités connues du verrou (pip-audit)
         run: |
           uv export --frozen --no-hashes --no-emit-project --format requirements-txt -o requirements-audit.txt
-          uvx pip-audit==2.10.1 -r requirements-audit.txt --disable-pip --no-deps --progress-spinner off
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --disable-pip --no-deps --progress-spinner off \
+            --ignore-vuln CVE-2026-92786 --ignore-vuln CVE-2026-137940

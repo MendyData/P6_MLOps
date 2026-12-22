@@ -48,4 +48,5 @@ développement est sous Windows 11.
 
 ### Risques
 - Avis de sécurité sur une dépendance figée : pip-audit dans la CI ; montée de version ciblée avec
-  `uv lock --upgrade-package`.
+  `uv lock --upgrade-package`. Sans version corrigée publiée, exception `--ignore-vuln` justifiée
+  dans le workflow (exposition du projet), retirée dès que la version corrigée paraît.
