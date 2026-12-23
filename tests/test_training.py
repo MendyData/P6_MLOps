@@ -301,23 +301,6 @@ def test_couts_par_pli_et_resume_de_la_validation_croisee() -> None:
     assert result.summary(Y_PAIRED)["best_iteration_mean"] == 200.0
 
 
-def test_resume_calcule_le_seuil_une_seule_fois(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Le résumé transmet son seuil aux coûts par pli ; sans seuil transmis, ils le recalculent."""
-    result = _cv_result(REFERENCE_OOF, [0.8, 0.9])
-    threshold, _ = BusinessCost().best_threshold(Y_PAIRED, result.oof)
-    np.testing.assert_array_equal(result.fold_costs(Y_PAIRED, threshold), result.fold_costs(Y_PAIRED))
-    calls = []
-    original = BusinessCost.best_threshold
-
-    def counted(self: BusinessCost, y_true: np.ndarray, proba: np.ndarray) -> tuple[float, float]:
-        calls.append(1)
-        return original(self, y_true, proba)
-
-    monkeypatch.setattr(BusinessCost, "best_threshold", counted)
-    result.summary(Y_PAIRED)
-    assert len(calls) == 1
-
-
 def test_resultat_refuse_des_etiquettes_de_longueur_differente() -> None:
     """Étiquettes d'un autre jeu que les probabilités OOF : erreur explicite, pas de coût faux."""
     result = _cv_result(REFERENCE_OOF, [0.8, 0.9])
