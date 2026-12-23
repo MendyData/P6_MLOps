@@ -1,7 +1,7 @@
 # Scoring du risque de défaut de remboursement avec MLflow
 
 Modèle de scoring de crédit entraîné sur le jeu Home Credit Default Risk (Kaggle), suivi,
-enregistré et servi en local avec MLflow ; sur le holdout, il réduit le coût métier de 40,7 %
+enregistré et servi en local avec MLflow ; sur le holdout, il réduit le coût métier de 40,9 %
 par rapport à l'acceptation de toutes les demandes.
 La société fictive « Prêt à dépenser » veut un outil qui estime la probabilité qu'un client
 rencontre des difficultés de remboursement, puis classe sa demande de crédit.
@@ -121,9 +121,9 @@ Remove-Item Env:P6_QUICK_RUN
 ```
 
 Les copies publiées dans `reports/controle/` proviennent de l'exécution de contrôle du
-20 décembre 2026 (commit faa59c4) : leur texte Markdown précède la mise à jour des chiffres
-datés des notebooks qui a suivi l'exécution complète, et la prochaine exécution de contrôle les
-régénère.
+22 décembre 2026, faite sur le commit d2d15ad et publiée par le commit 37ac32e : leur texte
+Markdown précède la mise à jour des chiffres datés des notebooks qui a suivi l'exécution
+complète, et la prochaine exécution de contrôle les régénère.
 
 Le code (`src/`, `tests/`, `scripts/`, `pyproject.toml`, `uv.lock`) et les cellules de code du
 notebook `notebooks/03_modelisation.ipynb` doivent être **commités avant l'exécution
@@ -197,44 +197,44 @@ uv run python scripts/notebook_privacy.py --redact (Get-ChildItem notebooks\*.ip
 
 ## Résultats
 
-Exécution complète du 20 décembre 2026 (3 h 45 pour le notebook 03 sur le poste de
-développement, 43 runs MLflow sous `execution_2026-12-20_1615`). Elle reproduit au millionième
-celles des 7 et 10 décembre (seuil, coût et AUC du holdout) : le regroupement du code en classes
-et les correctifs qui ont suivi ne changent aucun résultat.
+Exécution complète du 22 décembre 2026 (3 h 53 pour le notebook 03 sur le poste de
+développement, 50 runs MLflow sous `execution_2026-12-22_1949`), sur une nouvelle version des
+données : six indicateurs redondants ne sont plus créés, la dette et la part restant due des
+crédits clôturés sont ajoutées (`CLOSED_DEBT_SUM`, `CLOSED_DEBT_RATIO`).
 
-**Modèle retenu** : LightGBM sur les 185 variables, sans correction du déséquilibre (probabilités
-calibrées, déséquilibre traité par le seuil), 15 feuilles par arbre, 2 409 arbres, seuil de
-décision 0,085. Version 6 de `home-credit-scoring`, alias `champion` (les versions 5 et 4, aux
-prédictions identiques, restent enregistrées pour un retour arrière ; la version 4 a son propre
-exemple d'entrée et sa signature).
+**Modèle retenu** : LightGBM sur les 181 variables, sans correction du déséquilibre (probabilités
+calibrées, déséquilibre traité par le seuil), 15 feuilles par arbre, 2 983 arbres, seuil de
+décision 0,090. Version 7 de `home-credit-scoring`, alias `champion` ; les versions
+précédentes restent enregistrées.
 
 | | OOF (train, 5 plis) | Holdout (61 503 demandes) |
 |---|---|---|
-| Coût moyen par demande (FN = 10, FP = 1) | 0,4859 | 0,4786 |
+| Coût moyen par demande (FN = 10, FP = 1) | 0,4850 | 0,4774 |
 | Coût moyen si toutes les demandes sont acceptées | 0,8073 | 0,8073 |
-| ROC-AUC | 0,7897 | 0,7912 |
-| PR-AUC | 0,2810 | 0,2946 |
-| Taux de refus | 29,5 % | 29,3 % |
-| Taux de défaut des demandes acceptées | 3,50 % | 3,42 % |
-| Rappel / précision de la classe 1 | 0,695 / 0,190 | 0,701 / 0,193 |
+| ROC-AUC | 0,7898 | 0,7915 |
+| PR-AUC | 0,2808 | 0,2956 |
+| Taux de refus | 27,8 % | 27,4 % |
+| Taux de défaut des demandes acceptées | 3,62 % | 3,55 % |
+| Rappel / précision de la classe 1 | 0,676 / 0,196 | 0,681 / 0,200 |
 
-- **Coût métier** : -40,7 % sur le holdout par rapport à l'acceptation de toutes les demandes.
-  Au seuil de 0,5, le même modèle coûterait 0,7724 par demande en OOF (0,7 % de refus), avec une
-  meilleure accuracy (0,920 contre 0,736) : l'accuracy ne mesure pas le coût.
-- **Choix mesurés** : HistGradientBoosting et LightGBM sont équivalents (écart de coût de
-  0,26 %), LightGBM est 2,3 à 3,0 fois plus rapide selon l'exécution ; « aucune correction » et
-  pondération des classes sont équivalentes, la première a le meilleur Brier (0,066 contre
-  0,172) ; aucun bloc de variables n'est retiré ; le seuil optimal (0,085) est proche du seuil
-  théorique 1/11.
-- **Contrôles** : AUC d'apprentissage 0,834 contre 0,791 sur le holdout, aucune AUC au-dessus de
-  0,82 ; valeurs du holdout stables d'une exécution à l'autre (AUC de 0,7912 à 0,7918, coût de
-  0,4786 à 0,4815), identiques au millionième entre les exécutions des 7, 10 et 20 décembre.
+- **Coût métier** : -40,9 % sur le holdout par rapport à l'acceptation de toutes les demandes.
+  Au seuil de 0,5, le même modèle coûterait 0,7715 par demande en OOF (0,7 % de refus), avec une
+  meilleure accuracy (0,920 contre 0,750) : l'accuracy ne mesure pas le coût.
+- **Choix mesurés** : LightGBM et HistGradientBoosting sont équivalents (écart de coût de
+  0,04 %), LightGBM est 2,3 à 3,3 fois plus rapide selon l'exécution ; « aucune correction » et
+  pondération des classes sont équivalentes (0,7 %), la première a le meilleur Brier (0,066 contre
+  0,171) ; aucun des 14 blocs de variables testés n'est retiré ; le seuil optimal (0,090) est
+  proche du seuil théorique 1/11.
+- **Contrôles** : AUC d'apprentissage 0,842 contre 0,792 sur le holdout, aucune AUC de validation
+  ni de holdout au-dessus de 0,82 ; valeurs du holdout stables d'une exécution à l'autre (AUC de
+  0,7912 à 0,7918, coût de 0,4774 à 0,4815), identiques au millionième entre les exécutions des 7,
+  10 et 20 décembre, faites sur les mêmes données.
 - **Limites** : le holdout a déjà été lu par des exécutions antérieures (mesure confirmatoire) ;
   le coût OOF du modèle retenu est optimiste (sélection sur les mêmes plis) ; le seuil dépend du
-  rapport de coût supposé (seuil optimal de 0,17 pour un rapport de 5, de 0,05 pour 20) ; le
-  modèle est moins bon sur les crédits renouvelables (AUC 0,767) et utilise le genre : parmi les
-  demandes sans défaut, 34,4 % des hommes sont refusés contre 21,4 % des femmes (mesures par
-  cohorte, ADR-0011) ; le serving n'est testé qu'en local.
+  rapport de coût supposé (seuil optimal de 0,16 pour un rapport de 5, de 0,045 pour 20) ; le
+  modèle est moins bon sur les crédits renouvelables (AUC 0,768) et utilise le genre (ADR-0011) :
+  parmi les demandes sans défaut, 31,9 % des hommes sont refusés contre 19,9 % des femmes (mesures
+  par cohorte, notebook 03, partie 8) ; le serving n'est testé qu'en local.
 
 Lectures détaillées et bilans : notebooks 03 (parties 2 à 12) et 04 (partie 7).
 
