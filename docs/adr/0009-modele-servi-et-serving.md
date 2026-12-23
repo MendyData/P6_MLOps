@@ -84,7 +84,11 @@ fait sous Windows.
 
 ### Positives
 - Décision au seuil retenu servie telle quelle ; promotion contrôlée et traçable ; retour arrière
-  possible (versions conservées, champion précédent noté).
+  possible (versions conservées, champion précédent noté). L'alias suffit entre deux versions qui
+  attendent les mêmes variables ; sinon, il faut aussi calculer les variables avec le code de
+  préparation du commit de l'ancienne version (tag `git_commit`). C'est le cas de la version 7 vers la
+  version 6 (commit `faa59c4`) : avec l'alias seul, les demandes sont refusées, en nommant les
+  variables manquantes, et aucun score faux n'est renvoyé.
 
 ### Négatives
 - Serving testé en local uniquement : ce n'est pas une mise en production.

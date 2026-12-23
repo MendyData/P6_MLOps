@@ -207,6 +207,11 @@ calibrées, déséquilibre traité par le seuil), 15 feuilles par arbre, 2 983 a
 décision 0,090. Version 7 de `home-credit-scoring`, alias `champion` ; les versions
 précédentes restent enregistrées.
 
+**Retour arrière vers la version 6** (seuil 0,085) : rendre l'alias `champion` à la version 6 **et**
+calculer les variables avec le code de préparation de son commit (`faa59c4`). Les versions 4 à 6
+attendent six indicateurs que le code actuel ne crée plus : avec l'alias seul, les demandes sont
+refusées, en nommant les variables manquantes, et aucun score faux n'est renvoyé.
+
 | | OOF (train, 5 plis) | Holdout (61 503 demandes) |
 |---|---|---|
 | Coût moyen par demande (FN = 10, FP = 1) | 0,4850 | 0,4774 |
@@ -286,7 +291,7 @@ Le notebook 04 :
    notebook 04 : tag `motif_promotion`)
    et coût out-of-fold au plus 1 % au-dessus du sien (marge d'équivalence pratique
    `COST_EQUIVALENCE_MARGIN`, fixée à l'avance). Le champion remplacé est noté
-   pour un éventuel retour arrière ; l'alias `candidate` est retiré. En cas de refus, le motif
+   pour un éventuel retour arrière (conditions : partie Résultats) ; l'alias `candidate` est retiré. En cas de refus, le motif
    est affiché et consigné sur la version (`validation = refusee`, tag `motif_refus`) et le
    champion en place reste servi ;
 4. mesure la stabilité des scores des demandes de `application_test` par rapport au jeu

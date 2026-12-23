@@ -501,7 +501,10 @@ class ModelRegistryManager:
         l'alias ``champion`` à cette version, par exemple
         ``client.set_registered_model_alias(nom, "champion", tags["previous_champion"])`` ;
         le serving qui charge ``models:/<nom>@champion`` sert l'ancienne version dès son
-        prochain chargement. Le tag ``validation`` de la version retirée reste en place :
+        prochain chargement. L'alias ne suffit que si les deux versions attendent les mêmes
+        variables ; sinon, calculer aussi les variables avec le code de préparation du commit de
+        l'ancienne version (tag ``git_commit``), sans quoi elle refuse les demandes en nommant les
+        variables manquantes. Le tag ``validation`` de la version retirée reste en place :
         consigner la raison du retour arrière dans un tag ou la description de cette version.
 
         ``same_development_data`` atteste que les données d'entraînement de la version sont la
