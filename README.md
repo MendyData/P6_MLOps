@@ -59,7 +59,7 @@ et l'acceptation préalable du règlement de la compétition sur Kaggle).
 │   └── notebook_privacy.py       outil de publication : retrait des données individuelles
 ├── tests/                  tests pytest (métier, données, MLflow, SHAP, serving, PSI, notebooks)
 ├── docs/                   décisions d'architecture (adr/)
-├── reports/                notebooks exécutés archivés (contrôle et exécution complète)
+├── reports/                copies des notebooks en mode de contrôle (controle/) ; le reste est local
 ├── .github/                intégration continue (CI, Linux et Windows), livraison (CD)
 ├── pyproject.toml, uv.lock dépendances déclarées et figées
 ├── requirements.txt        export de uv.lock, sans les dépendances de développement

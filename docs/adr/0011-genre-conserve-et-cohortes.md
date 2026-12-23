@@ -97,6 +97,9 @@ pour octet : les mesures ci-dessous valent pour les versions 5 et 6.
   60 ans) ; le modèle classe moins bien aux âges extrêmes et sur les crédits renouvelables.
 - **Lecture** : mesures sans intervalle de confiance, sur un holdout déjà lu plusieurs fois
   (ADR-0003) ; les deux demandes de genre inconnu ne permettent aucune conclusion.
-- **Version 7** : la partie 8 du notebook 03 commente la dernière exécution complète, celle du
-  22 décembre 2026 (seuil 0,090) ; parmi les demandes sans défaut, 31,9 % des hommes y sont
-  refusés contre 19,9 % des femmes.
+
+## Mesures de l'exécution du 22 décembre 2026
+
+Holdout (61 503 demandes), seuil 0,090, version 7 du registre : parmi les demandes sans défaut,
+31,9 % des hommes sont refusés contre 19,9 % des femmes. Le tableau complet et sa lecture sont
+dans la partie 8 du notebook 03.
