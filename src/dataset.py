@@ -157,6 +157,17 @@ class HoldoutSplitter:
             and np.array_equal(development_target.to_numpy(), expected.to_numpy())
         )
 
+    def is_development_file(self, ids: pd.Series, target: pd.Series, path: Path, data_version: str) -> bool:
+        """Vrai si path est le fichier de version data_version et contient la partie développement.
+
+        L'empreinte est comparée d'abord : sans elle, un train.parquet régénéré après
+        l'entraînement serait attesté à la place de celui qui a servi à la version examinée.
+        """
+        if FileFingerprint.of(path) != data_version:
+            return False
+        development_target = pd.read_parquet(path, columns=["TARGET"])["TARGET"]
+        return self.is_development_part(ids, target, development_target)
+
 
 class FileFingerprint:
     """Empreinte SHA-256 courte d'un fichier de données, qui identifie sa version dans MLflow."""

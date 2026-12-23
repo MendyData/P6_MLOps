@@ -17,7 +17,7 @@ from kagglehub.exceptions import KaggleApiHTTPError
 
 import src.dataset
 from src.config import COMPETITION, ProjectEnvironment
-from src.dataset import EXPECTED_RAW_FILES, HoldoutSplitter, KaggleDownloader
+from src.dataset import EXPECTED_RAW_FILES, FileFingerprint, HoldoutSplitter, KaggleDownloader
 from src.features import TableFeatures
 
 
@@ -231,6 +231,24 @@ def test_partie_developpement_reconnue_seulement_a_l_identique(
     development = target.set_axis(ids).loc[development_ids]
 
     assert HoldoutSplitter().is_development_part(ids, target, change(development)) is expected
+
+
+def test_fichier_de_developpement_reconnu_par_son_empreinte_et_son_contenu(tmp_path: Path) -> None:
+    """Refus d'un bon contenu sous une autre empreinte, et d'un autre contenu sous la bonne."""
+    ids = pd.Series(np.arange(100_000, 101_000))
+    target = pd.Series((np.arange(1_000) % 25 < 2).astype(int))
+    development_ids, _ = HoldoutSplitter().split(ids, target)
+    path = tmp_path / "train.parquet"
+    development = target.set_axis(ids).loc[development_ids].to_frame("TARGET")
+    development.to_parquet(path)
+    training_version = FileFingerprint.of(path)
+
+    assert HoldoutSplitter().is_development_file(ids, target, path, training_version)
+    assert not HoldoutSplitter().is_development_file(ids, target, path, "0" * FileFingerprint.LENGTH)
+
+    # Fichier de la version, mais dans un autre ordre : ce n'est pas la partie développement
+    development.iloc[::-1].to_parquet(path)
+    assert not HoldoutSplitter().is_development_file(ids, target, path, FileFingerprint.of(path))
 
 
 def _payments(rows: list[tuple]) -> pd.DataFrame:
