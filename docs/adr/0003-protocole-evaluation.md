@@ -48,7 +48,8 @@ de l'ordre du bruit de la validation croisée.
    lectures avant l'exécution complète du 10 décembre 2026, qui en est donc au moins la
    huitième ; elle a reproduit au millionième les mesures de celle du 7 décembre, et aucun choix
    n'en dépend. L'exécution complète du 20 décembre 2026, au moins la neuvième lecture, les a
-   reproduites à son tour.
+   reproduites à son tour. Celle du 22 décembre 2026, au moins la dixième, porte sur une nouvelle
+   version des données (181 variables) ; aucun choix n'en dépend.
 5. **Mode de contrôle** (`P6_QUICK_RUN=1`) : 20 % du développement, jeu d'évaluation de
    substitution tiré du développement ; `holdout.parquet` n'est jamais ouvert
    (`ModelingDataLoader`, testé par `tests/test_modeling_data.py`). Ses métriques ne sont jamais

@@ -69,9 +69,9 @@ vérifier que le regroupement en classes (ADR-0010) ne change aucun résultat.
 ## Mesures de la relance du 10 décembre 2026
 
 Holdout (61 503 demandes), seuil 0,085, version 5 du registre (mêmes prédictions que la
-version 4) ; tableau complet dans `metriques_cohortes.json` (run `modele_final`) et lecture dans
-la partie 8 du notebook 03. Le refus des demandes sans défaut est calculé à partir de ce
-tableau : (taux de refus − rappel × taux de défaut) / (1 − taux de défaut). La relance du
+version 4) ; tableau complet dans `metriques_cohortes.json` (run `modele_final`). Le refus des
+demandes sans défaut est calculé à partir de ce tableau :
+(taux de refus − rappel × taux de défaut) / (1 − taux de défaut). La relance du
 20 décembre 2026 (version 6) a produit un fichier `metriques_cohortes.json` identique octet
 pour octet : les mesures ci-dessous valent pour les versions 5 et 6.
 
@@ -97,3 +97,6 @@ pour octet : les mesures ci-dessous valent pour les versions 5 et 6.
   60 ans) ; le modèle classe moins bien aux âges extrêmes et sur les crédits renouvelables.
 - **Lecture** : mesures sans intervalle de confiance, sur un holdout déjà lu plusieurs fois
   (ADR-0003) ; les deux demandes de genre inconnu ne permettent aucune conclusion.
+- **Version 7** : la partie 8 du notebook 03 commente la dernière exécution complète, celle du
+  22 décembre 2026 (seuil 0,090) ; parmi les demandes sans défaut, 31,9 % des hommes y sont
+  refusés contre 19,9 % des femmes.
