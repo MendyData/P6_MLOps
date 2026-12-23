@@ -159,7 +159,7 @@ def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, 
             "conversion impossible vers le type int64 : FLAG",
             id="non_numerique",
         ),
-        # Une date deviendrait un nombre de nanosecondes sans erreur de conversion
+        # Une date ou une durée deviendrait un nombre entier sans erreur de conversion
         pytest.param(
             np.int64,
             "FLAG",
@@ -167,6 +167,14 @@ def _model_with_integer_flag(training_dtype: type) -> tuple[CreditScoringModel, 
             pd.Timestamp("2020-01-01"),
             "conversion impossible vers le type int64 : FLAG",
             id="date",
+        ),
+        pytest.param(
+            np.int64,
+            "FLAG",
+            "timedelta64[ns]",
+            pd.Timedelta(1, "s"),
+            "conversion impossible vers le type int64 : FLAG",
+            id="duree",
         ),
         # Hors de l'étendue du type, la conversion boucle (300 -> 44 en int8, 2^63 -> -2^63 en int64)
         pytest.param(
