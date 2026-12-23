@@ -279,7 +279,7 @@ Le notebook 04 :
    l'application du seuil enregistré et le rejet d'une requête incomplète ;
 3. promeut la version en `champion` par `ModelRegistryManager.promote`, sous le contrôle d'une
    garde : ROC-AUC non suspecte, serving validé, coût inférieur à la meilleure politique triviale,
-   écart de coût out-of-fold / holdout sous trois erreurs-types de cet écart (environ 0,021),
+   écart de coût out-of-fold / holdout sous trois erreurs-types de cet écart (environ 0,022),
    code et notebook 03 commités et, face au champion en place,
    mêmes données et mêmes coûts (sinon la promotion est refusée et reste une décision manuelle,
    sauf nouvelle version des données de la même partie développement, vérifiée par le

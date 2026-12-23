@@ -144,8 +144,8 @@ def test_cycle_de_vie_du_journal_a_la_promotion(
         "cost_fp": "1.0",
         "code_non_commite": "false",
         "notebook_commite": "true",
-        # Ordres de grandeur du projet : tolérance de l'écart OOF / évaluation ≈ 0,021
-        "oof_cost_sd": "1.57",
+        # Ordres de grandeur du projet : tolérance de l'écart OOF / évaluation ≈ 0,022
+        "oof_cost_sd": "1.61",
         "n_train": "246008",
         "n_evaluation": "61503",
     }

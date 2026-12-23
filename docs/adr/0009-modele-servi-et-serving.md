@@ -27,8 +27,8 @@ fait sous Windows.
 - **Garde de promotion** (`PromotionGuard`) : AUC holdout sous 0,82, serving attesté, coût
   inférieur à la meilleure politique sans modèle, écart OOF / holdout sous trois erreurs-types
   (`COST_GAP_SE_MULTIPLIER` x écart-type du coût par demande x racine(1/n_train + 1/n_évaluation),
-  environ 0,021 sur les effectifs du projet ; tags absents : refus). Cette tolérance mesure le
-  bruit d'échantillonnage : elle ne détecte qu'un écart supérieur à environ 4 % du coût, et un
+  environ 0,022 sur les effectifs du projet ; tags absents : refus). Cette tolérance mesure le
+  bruit d'échantillonnage : elle ne détecte qu'un écart supérieur à environ 4,5 % du coût, et un
   optimisme plus faible du coût OOF (sélection sur les mêmes plis) passe inaperçu. Code et
   notebook 03 commités,
   et face au champion en place : mêmes données (ou même partie développement, vérifiée par le

@@ -132,8 +132,8 @@ COST_FP = PROJECT_ENVIRONMENT.read_cost("COST_FP", 1.0)  # bon client refusé (m
 AUC_SUSPICION_THRESHOLD = 0.82
 # Tolérance de l'écart entre coût moyen OOF et coût moyen du jeu d'évaluation, en nombre
 # d'erreurs-types de cet écart : 3 x écart-type du coût par demande x racine(1/n_train +
-# 1/n_évaluation). Elle suit la taille des deux jeux au lieu d'une valeur fixe : environ 0,021
-# sur les effectifs du projet (246 008 et 61 503 demandes, écart-type 1,57). Au-delà,
+# 1/n_évaluation). Elle suit la taille des deux jeux au lieu d'une valeur fixe : environ 0,022
+# sur les effectifs du projet (246 008 et 61 503 demandes, écart-type 1,61). Au-delà,
 # instabilité ou fuite à expliquer avant toute promotion. Les deux estimations ne sont pas
 # indépendantes (seuil choisi sur l'OOF) : la tolérance est un ordre de grandeur, pas un test.
 COST_GAP_SE_MULTIPLIER = 3
